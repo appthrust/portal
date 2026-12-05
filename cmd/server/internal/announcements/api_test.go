@@ -20,13 +20,14 @@ import (
 )
 
 type fakeStore struct {
-	items map[string]Announcement
-	reads map[string]map[string]bool
-	err   error
+	items      map[string]Announcement
+	reads      map[string]map[string]bool
+	err        error
+	recentKeys map[string][]string
 }
 
 func newFakeStore() *fakeStore {
-	return &fakeStore{items: map[string]Announcement{}, reads: map[string]map[string]bool{}}
+	return &fakeStore{items: map[string]Announcement{}, reads: map[string]map[string]bool{}, recentKeys: map[string][]string{}}
 }
 
 func (f *fakeStore) Check(context.Context) error { return f.err }
@@ -237,7 +238,7 @@ func (f *fixture) create(t *testing.T, body string) Detail {
 func TestMeAndAuthorSnapshot(t *testing.T) {
 	f := newFixture()
 	w := f.request("GET", "/me", "")
-	require.JSONEq(t, `{"subject":"author","name":"","canPost":true}`, w.Body.String())
+	require.JSONEq(t, `{"subject":"author","name":"","canPost":true,"actions":[]}`, w.Body.String())
 	require.Equal(t, "author", f.access.subject)
 	require.Equal(t, "Bearer verified", f.access.bearer)
 	item := f.create(t, `{"title":" お知らせ　","body":"**本文**"}`)
@@ -261,7 +262,7 @@ func TestMeAndAuthorSnapshot(t *testing.T) {
 	f.claims.Name = ""
 	f.access.access = platformclient.ProjectAccess{Role: "Editor", NotMember: true}
 	w = f.request("GET", "/me", "")
-	require.JSONEq(t, `{"subject":"editor","name":"","canPost":false}`, w.Body.String())
+	require.JSONEq(t, `{"subject":"editor","name":"","canPost":false,"actions":[]}`, w.Body.String())
 	f.access.access.NotMember = false
 	fallback := f.create(t, `{"title":"Fallback","body":""}`)
 	require.Equal(t, "editor", fallback.Author.Name)
@@ -270,7 +271,7 @@ func TestMeAndAuthorSnapshot(t *testing.T) {
 func TestDirectoryNameIsTheGreetingAndTheAuthor(t *testing.T) {
 	f := newFixture()
 	f.names.name = "山田 太郎"
-	require.JSONEq(t, `{"subject":"author","name":"山田 太郎","canPost":true}`, f.request("GET", "/me", "").Body.String())
+	require.JSONEq(t, `{"subject":"author","name":"山田 太郎","canPost":true,"actions":[]}`, f.request("GET", "/me", "").Body.String())
 	require.Equal(t, "Bearer verified", f.names.bearer)
 	require.Equal(t, Author{Subject: "author", Name: "山田 太郎"}, f.create(t, `{"title":"お知らせ","body":""}`).Author)
 }
@@ -301,7 +302,7 @@ func TestAuthorization(t *testing.T) {
 	}
 	f.claims.Principal.Kind = "key"
 	calls := f.access.calls
-	for _, path := range []string{"/me", "/announcements", "/announcements/" + published.ID} {
+	for _, path := range []string{"/me", "/announcements", "/announcements/" + published.ID, "/recent"} {
 		assertFailure(t, f.request("GET", path, ""), 403, "forbidden")
 	}
 	require.Equal(t, calls, f.access.calls)
@@ -441,6 +442,7 @@ func TestUnavailableRoutes(t *testing.T) {
 		}
 		for _, request := range []struct{ method, path, body string }{
 			{"GET", "/me", ""}, {"GET", "/announcements", ""}, {"GET", "/announcements/id", ""},
+			{"GET", "/recent", ""}, {"POST", "/recent", `{"key":"app"}`},
 			{"POST", "/announcements", `{"title":"t","body":""}`}, {"PATCH", "/announcements/id", `{}`},
 			{"DELETE", "/announcements/id", ""}, {"PUT", "/announcements/id/read", ""}, {"POST", "/announcements/read-all", ""},
 		} {

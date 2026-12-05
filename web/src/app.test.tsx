@@ -16,11 +16,13 @@ import {
 } from './announcements'
 import { App, PortalPage } from './app'
 import { configQuery, type PortalConfig } from './config'
-import { mockHome, mockHomeBody, mockMember, mockPoster } from './dev/mock-portal'
-import { HomeError, homeQueryKey, parseHome, type HomeResponse, type HomeState, type InstalledApp } from './home'
+import { mockGuest, mockHome, mockMember, mockPoster } from './dev/mock-portal'
+import { HomeError, homeQueryKey, type HomeResponse, type HomeState } from './home'
 import { HomeApps } from './home-apps'
 import { I18nProvider } from './i18n'
 import type { Route } from './router'
+import { recentQueryKey } from './recent'
+import { JSDOM } from 'jsdom'
 
 const config: PortalConfig = {
   projectId: 'pj-test',
@@ -31,16 +33,6 @@ const config: PortalConfig = {
 const project = { id: 'pj-test', name: 'app-console-proof' }
 const HOME: Route = { name: 'home' }
 
-const installed = (definitionId: string, name: string, overrides: Partial<InstalledApp> = {}): InstalledApp => ({
-  definitionId,
-  name,
-  description: `${name} description`,
-  icon: definitionId,
-  url: `https://${definitionId}.pj-test.example.test`,
-  phase: 'Ready',
-  current: false,
-  ...overrides,
-})
 
 const summary = (id: string, overrides: Partial<AnnouncementSummary> = {}): AnnouncementSummary => ({
   id,
@@ -82,6 +74,7 @@ const seedHome =
 function render(seeds: Seed[], node = <PortalPage config={config} route={HOME} />, language: 'ja' | 'en' = 'ja') {
   // Failed queries stay failed while rendering instead of refetching on mount.
   const client = new QueryClient({ defaultOptions: { queries: { retryOnMount: false } } })
+  client.setQueryData(recentQueryKey, [])
   for (const seed of seeds) seed(client)
   return renderToStaticMarkup(
     <QueryClientProvider client={client}>
@@ -93,138 +86,93 @@ function render(seeds: Seed[], node = <PortalPage config={config} route={HOME} /
 const ready = (me: Me = mockMember, news = page([summary('01A')])) => [seedHome(), seedMe(me), seedNews(news)]
 
 describe('home layout', () => {
-  test('top to bottom: greeting with the search box, お知らせ, アプリ, then the provider sections', () => {
-    const html = render(ready())
-    const order = ['data-portal-greeting=', 'role="search"', 'data-portal-news=', 'data-portal-installed=', 'data-portal-section="owner"']
-    const positions = order.map((marker) => html.indexOf(marker))
-    expect(positions.every((position) => position > -1)).toBe(true)
-    expect(positions).toEqual([...positions].sort((a, b) => a - b))
-    expect(html).toMatch(/<div role="search"[^>]*>.*<label for="([^"]+)"[^>]*>アプリを検索<\/label>.*<input id="\1" type="search"[^>]*maxLength="128"/)
+  test('header carries company, search and user; recent apps precede announcements and the unified grid', () => {
+    const html = render([...ready(), (client) => client.setQueryData(recentQueryKey, ['builder-console:expense'])])
+    const doc = new JSDOM(html).window.document
+    expect(doc.querySelector('header')?.textContent).toContain('app-console-proof')
+    expect(doc.querySelector('header input[type="search"]')?.getAttribute('maxlength')).toBe('128')
+    expect(doc.querySelector('[data-portal-user]')?.textContent).toBe(mockMember.name)
+    const markers = ['data-portal-recent=', 'data-portal-news=', 'data-portal-apps='].map((marker) => html.indexOf(marker))
+    expect(markers.every((index) => index >= 0)).toBe(true)
+    expect(markers).toEqual([...markers].sort((a, b) => a - b))
+    expect(doc.querySelector('[data-portal-manage]')).toBeNull()
   })
 
-  test('the greeting names the viewer by the Directory name from /me and shows today in the viewer language', () => {
-    const ja = render(ready())
-    expect(ja).toMatch(/data-portal-greeting=""[^>]*>(おはようございます|こんにちは|こんばんは)、山田 太郎さん<\/h1>/)
-    expect(ja).toContain(new Intl.DateTimeFormat('ja-JP', { dateStyle: 'full' }).format(new Date()))
-    const en = render(ready(), <PortalPage config={config} route={HOME} />, 'en')
-    expect(en).toMatch(/data-portal-greeting=""[^>]*>(Good morning|Hello|Good evening), 山田 太郎<\/h1>/)
-    expect(en).toContain(new Intl.DateTimeFormat('en-US', { dateStyle: 'full' }).format(new Date()))
+  test('no recent history omits the section, and a failed recent endpoint leaves other content', () => {
+    expect(render(ready())).not.toContain('data-portal-recent=')
+    const html = render([...ready(), (client) => seedFailure(client, recentQueryKey, { kind: 'unavailable' })])
+    expect(html).not.toContain('data-portal-recent=')
+    expect(html).toContain('data-portal-tile="builder-console:expense"')
+    expect(html).toContain('data-portal-news=')
   })
 
-  test('without a Directory name the greeting has no name', () => {
-    const html = render([seedHome(), seedMe({ ...mockMember, name: '' }), seedNews(page([]))])
-    expect(html).toMatch(/data-portal-greeting=""[^>]*>(おはようございます|こんにちは|こんばんは)<\/h1>/)
+  test('empty actions omit build/manage; write actions expose only their applicable destinations', () => {
+    expect(render(ready(mockGuest))).not.toContain('data-portal-manage=')
+    const writer = new JSDOM(render(ready(mockPoster))).window.document
+    expect(writer.querySelector('[data-portal-manage]')?.textContent).toContain('アプリを作る')
+    expect(writer.querySelector(`[data-portal-manage] a[href="${config.dashboardUrl}"]`)?.textContent).toContain('基盤を管理する')
+    expect(writer.querySelector('[data-portal-apps] [data-portal-tile="installation:install-builder-console"]')).toBeNull()
+    const manager = render(ready({ ...mockMember, actions: ['project.network.write'] }))
+    expect(manager).toContain('基盤を管理する')
+    expect(manager).not.toContain('アプリを作る')
   })
 
-  test('the header names the Project by its display name, with the id only in title', () => {
-    const html = render(ready())
-    expect(html).toMatch(/data-portal-project="" title="pj-test"[^>]*>.*app-console-proof<\/span>/)
-    expect(html.replaceAll('title="pj-test"', '')).not.toContain('pj-test<')
-    expect(html).toContain('<span class="sr-only">プロジェクト: </span>')
-  })
-
-  test('while /launcher is loading the header shows no project', () => {
-    const html = render([seedMe(mockMember)])
-    expect(html).not.toContain('data-portal-project')
-    expect(html).not.toContain('title="pj-test"')
-  })
-
-  test('the app renders the page once /config is known and a loading line before', () => {
-    const loading = render([], <App />)
-    expect(loading).toContain('role="status"')
-    expect(loading).not.toContain('data-portal-project')
-    const shown = render([(client) => client.setQueryData(configQuery.queryKey, config), ...ready()], <App />)
-    expect(shown).toContain('app-console-proof')
-    expect(shown).toContain('data-portal-news=')
-  })
-
-  test('Japanese pages say プロジェクト and carry no English chrome', () => {
-    const html = render(ready(mockPoster, page([summary('01A', { read: false })])))
-    const visible = html.replace(/<[^>]+>/g, ' ')
-    for (const english of ['Project', 'Announcements', 'Manage apps', 'View all', 'Write an announcement', 'unread', 'Mark all as read']) expect(visible).not.toContain(english)
+  test('the page works after config arrives and shows loading status before it', () => {
+    expect(render([], <App />)).toContain('role="status"')
+    expect(render([(client) => client.setQueryData(configQuery.queryKey, config), ...ready()], <App />)).toContain('data-portal-news=')
   })
 })
 
-describe('installed app tiles', () => {
-  const apps = [
-    installed('portal', 'Home', { current: true }),
-    installed('directory', 'Directory', { locales: { ja: { title: 'ディレクトリ', tagline: '社員名簿とグループ' }, en: { tagline: 'Everyone in the company.' } } }),
-    installed('memo', 'Memo', { description: 'Write and share Markdown articles.' }),
-    installed('tool-builder', 'Internal Tool Builder', { phase: 'Upgrading', locales: { ja: { title: '社内ツールビルダー' } } }),
-    installed('knowledge', 'Knowledge', { phase: 'Uninstalling' }),
-  ]
-  const withApps = (home: HomeResponse = mockHome()) => seedHome({ ...home, installedApps: apps })
-
-  test('tiles show the localized title and tagline, falling back per field; never the hostname or the portal itself', () => {
-    const ja = render([withApps(), seedMe(mockMember), seedNews(page([]))])
-    expect(ja).toMatch(/data-portal-app="directory"[^>]*>.*?ディレクトリ<\/span>.*?社員名簿とグループ<\/span>/)
-    expect(ja).toMatch(/data-portal-app="memo"[^>]*>.*?Memo<\/span>.*?Write and share Markdown articles\.<\/span>/)
-    expect(ja).not.toContain('data-portal-app="portal"')
-    expect(ja).not.toContain('directory.pj-test.example.test<')
-    // The tagline is clamped to one line on screen; the whole text is the tooltip.
-    expect(ja).toContain('<a href="https://directory.pj-test.example.test" data-portal-app="directory" title="社員名簿とグループ"')
-    const en = render([withApps(), seedMe(mockMember), seedNews(page([]))], <PortalPage config={config} route={HOME} />, 'en')
-    expect(en).toMatch(/data-portal-app="directory"[^>]*>.*?Directory<\/span>.*?Everyone in the company\.<\/span>/)
-    expect(en).toMatch(/data-portal-app="tool-builder"[^>]*>.*?Internal Tool Builder<\/span>/)
+describe('unified app tiles', () => {
+  test('ready tiles open in the same tab, preparing is inert and restricted goes to the request page', () => {
+    const doc = new JSDOM(renderApps({ status: 'ready', home: mockHome() })).window.document
+    const ready = doc.querySelector('[data-portal-tile="builder-console:expense"]')
+    expect(ready?.getAttribute('href')).toBe('https://expense.pj-mock.appthrust.ink')
+    expect(ready?.hasAttribute('target')).toBe(false)
+    expect(ready?.querySelector('[data-portal-badge]')).toBeNull()
+    const preparing = doc.querySelector('[data-portal-tile="builder-console:travel"]')
+    expect(preparing?.getAttribute('aria-disabled')).toBe('true')
+    expect(preparing?.hasAttribute('href')).toBe(false)
+    expect(preparing?.textContent).toContain('準備中')
+    const restricted = doc.querySelector('[data-portal-tile="builder-console:sales-dashboard"]')
+    expect(restricted?.getAttribute('href')).toBe('https://console.pj-mock.appthrust.ink/apps/sales-dashboard')
+    expect(restricted?.textContent).toContain('申請が必要')
   })
 
-  test('a tile opens its app in place; an app that is not Ready keeps a status badge; one being removed cannot be opened', () => {
-    const ja = render([withApps(), seedMe(mockMember), seedNews(page([]))])
-    expect(ja).toContain('<a href="https://directory.pj-test.example.test" data-portal-app="directory"')
-    expect(ja).toMatch(/<a href="https:\/\/tools?-?[^"]*" data-portal-app="tool-builder"[^>]*>.*?data-portal-phase="Upgrading"[^>]*>更新中</)
-    expect(ja).toMatch(/<div aria-disabled="true" data-portal-app="knowledge"[^>]*>.*?data-portal-phase="Uninstalling"[^>]*>削除中</)
-    const en = render([withApps(), seedMe(mockMember), seedNews(page([]))], <PortalPage config={config} route={HOME} />, 'en')
-    expect(en).toContain('>Updating</span>')
-    expect(en).toContain('>Removing</span>')
+  test('installed and provider tiles share localized text and full-description tooltips without visible tags', () => {
+    const doc = new JSDOM(renderApps({ status: 'ready', home: mockHome() })).window.document
+    const directory = doc.querySelector('[data-portal-tile="installation:install-directory"]')
+    expect(directory?.textContent).toContain('ディレクトリ')
+    expect(directory?.getAttribute('title')).toBe('メンバーとグループを探す')
+    expect(doc.querySelector('[data-portal-tile="builder-console:quote-maker"]')?.textContent).not.toContain('CRM')
+    expect(doc.querySelector('[data-portal-tile="installation:install-llm"] [data-portal-badge]')).toBeNull()
   })
 
-  test('a Pending app shows the 準備中 / Setting up badge and stays openable; an app with an update available shows no badge', () => {
-    const wire = {
-      ...mockHomeBody(),
-      builtinApps: [
-        { ...installed('llm', 'LLM Gateway'), phase: 'Pending' },
-        { ...installed('contacts', 'Contacts'), phase: 'UpdateAvailable' },
-      ],
-    }
-    const home = parseHome(wire)
-    const ja = render([seedHome(home), seedMe(mockMember), seedNews(page([]))])
-    expect(ja).toMatch(/<a href="https:\/\/llm\.pj-test\.example\.test" data-portal-app="llm"[^>]*>.*?data-portal-phase="Pending"[^>]*>準備中</)
-    expect(ja).toContain('data-portal-app="contacts"')
-    expect(ja.match(/data-portal-phase=/g)).toHaveLength(1)
-    const en = render([seedHome(home), seedMe(mockMember), seedNews(page([]))], <PortalPage config={config} route={HOME} />, 'en')
-    expect(en.match(/data-portal-phase="Pending"[^>]*>Setting up</g)).toHaveLength(1)
+  test('search hides recent and news; tags match; no matches links to the Console search', () => {
+    const doc = new JSDOM(renderApps({ status: 'ready', home: mockHome() }, 'CRM')).window.document
+    expect(doc.querySelectorAll('[data-portal-tile]').length).toBe(3)
+    expect(doc.querySelector('[data-portal-recent]')).toBeNull()
+    const empty = new JSDOM(renderApps({ status: 'ready', home: mockHome() }, '該当なし')).window.document
+    expect(empty.body.textContent).toContain('「該当なし」に合うアプリはありません')
+    expect(empty.querySelector('a[href^="https://console."]')?.getAttribute('href')).toBe('https://console.pj-mock.appthrust.ink/?q=%E8%A9%B2%E5%BD%93%E3%81%AA%E3%81%97')
   })
 
-  test('the アプリ block links to the Dashboard named by /config', () => {
-    const html = render(ready())
-    expect(html).toMatch(new RegExp(`<a href="${config.dashboardUrl}"[^>]*>アプリを管理`))
+  test('provider failure keeps other tiles and names no provider in the single failure message', () => {
+    const doc = new JSDOM(renderApps({ status: 'ready', home: mockHome('', true) })).window.document
+    expect(doc.querySelector('[data-portal-tile="installation:install-directory"]')).not.toBeNull()
+    expect(doc.querySelectorAll('[data-portal-source-unavailable]').length).toBe(1)
+    expect(doc.querySelector('[data-portal-source-unavailable]')?.textContent).toBe('一部のアプリを表示できません。しばらくして開き直してください。')
+    expect(renderApps({ status: 'ready', home: mockHome('', true) }, '', 'en')).toContain('Some apps could not be shown. Try again in a moment.')
   })
 
-  test('no other installed app is a quiet line, not an error', () => {
-    const html = render([seedHome({ ...mockHome(), installedApps: [apps[0]] }), seedMe(mockMember), seedNews(page([]))])
-    expect(html).toContain('インストール済みのアプリはまだありません。')
-  })
-
-  test('tiles are grouped by purpose in page order, every group open under a plain heading', () => {
-    const html = renderApps({ status: 'ready', home: mockHome() })
-    expect([...html.matchAll(/data-portal-app-group="(\w+)"/g)].map((match) => match[1])).toEqual(['everyday', 'ai', 'manage'])
-    expect(html).toMatch(/data-portal-app-group="everyday"><h3[^>]*>仕事で使う<\/h3><ul class="[^"]*">.*?data-portal-app="directory"/)
-    expect(html).toMatch(/data-portal-app-group="ai"><h3[^>]*>AI を使う<\/h3><ul class="[^"]*">.*?data-portal-app="knowledge"/)
-    expect(html).toMatch(/data-portal-app-group="manage"><h3[^>]*>つくる・管理する<\/h3><ul class="[^"]*">.*?data-portal-app="vision"/)
-    const en = renderApps({ status: 'ready', home: mockHome() }, '', 'en')
-    for (const heading of ['>For everyday work</h3>', '>AI</h3>', '>Build and manage</h3>']) expect(en).toContain(heading)
-  })
-
-  test('a search filters across groups', () => {
-    const html = renderApps({ status: 'ready', home: mockHome() }, 'ます')
-    expect([...html.matchAll(/data-portal-app-group="(\w+)"/g)].map((match) => match[1])).toEqual(['everyday', 'ai', 'manage'])
-    expect(html).not.toContain('data-portal-app="directory"')
-  })
-
-  test('when only one group has apps, its tiles show without a heading', () => {
-    const html = renderApps({ status: 'ready', home: mockHome() }, 'ビ')
-    expect(html).not.toContain('data-portal-app-group')
-    for (const id of ['builder-console', 'tool-builder', 'vision']) expect(html).toContain(`data-portal-app="${id}"`)
+  test('empty, loading, denied and unavailable states are useful without exposing management links', () => {
+    expect(renderApps({ status: 'ready', home: { ...mockHome(), installedApps: [], sections: [] } })).toContain('まだ使えるアプリがありません')
+    expect(renderApps({ status: 'loading' })).toContain('role="status"')
+    const denied = renderApps(new HomeError({ status: 'denied', httpStatus: 403 }).state)
+    expect(denied).toContain('アプリを表示する権限がありません。管理者に連絡してください。')
+    expect(denied).not.toContain('data-portal-manage=')
+    expect(renderApps({ status: 'unavailable' })).toContain('アプリを今は表示できません')
+    expect(renderApps({ status: 'unavailable' })).toContain('もう一度読み込む')
   })
 })
 
@@ -239,10 +187,10 @@ describe('お知らせ block', () => {
     summary('g'),
   ]
 
-  test('pinned and important first, five rows with category, title, date and an unread mark, then すべて見る', () => {
+  test('pinned and important first, three rows with category, title, date and an unread mark', () => {
     const html = render(ready(mockMember, page(items, 9)))
     const rows = [...html.matchAll(/data-portal-announcement="(\w+)"/g)].map((match) => match[1])
-    expect(rows).toEqual(['d', 'c', 'a', 'b', 'e'])
+    expect(rows).toEqual(['d', 'c', 'a'])
     expect(html).toContain('href="/announcements/c"')
     expect(html).toMatch(/data-portal-announcement="c" data-portal-unread=""[^>]*>.*?data-portal-category="important"[^>]*><span class="sr-only">種類: <\/span>重要<\/span>/)
     expect(html).toMatch(/data-portal-announcement="d"[^>]*>.*?data-portal-pinned=""/)
@@ -252,10 +200,10 @@ describe('お知らせ block', () => {
     expect(html).toMatch(/<a data-portal-view-all=""[^>]*href="\/announcements">すべて見る/)
   })
 
-  test('only posters see お知らせを書く; すべて既読にする appears only with something unread', () => {
+  test('only posters see お知らせを書く beside すべて見る', () => {
     const member = render(ready(mockMember, page(items)))
     expect(member).not.toContain('data-portal-write')
-    expect(member).toContain('すべて既読にする')
+    expect(member).toContain('aria-label="すべて既読にする"')
     const poster = render(ready(mockPoster, page([summary('a')])))
     expect(poster).toMatch(/<a data-portal-write=""[^>]*href="\/announcements\/new">.*?お知らせを書く/)
     expect(poster).not.toContain('すべて既読にする')
@@ -273,19 +221,18 @@ describe('お知らせ block', () => {
       (client) => seedFailure(client, meQueryKey, { kind: 'storeUnavailable' }),
       (client) => seedFailure(client, homeAnnouncementsKey, { kind: 'storeUnavailable' }),
     ])
-    expect(html).toMatch(/<p data-portal-news-store-unavailable=""[^>]*>お知らせはまだ利用できません。準備が整うと、ここに表示されます。<\/p>/)
-    expect(html).not.toMatch(/data-portal-news=""[^]*role="alert"[^]*data-portal-installed/)
+    expect(html).toContain('お知らせを今は表示できません')
     expect(html).not.toContain('data-portal-write')
-    expect(html).toContain('data-portal-app="directory"')
-    expect(html).toContain('data-portal-section="owner"')
+    expect(html).toContain('data-portal-tile="installation:install-directory"')
+    expect(html).toContain('data-portal-tile="builder-console:expense"')
   })
 
   test('denied and network failures follow the home patterns', () => {
     const denied = render([seedHome(), seedMe(mockMember), (client) => seedFailure(client, homeAnnouncementsKey, { kind: 'denied', httpStatus: 403 })])
     expect(denied).toMatch(/<p role="alert"[^>]*>このアカウントではお知らせを表示できません。<\/p>/)
     const down = render([seedHome(), seedMe(mockMember), (client) => seedFailure(client, homeAnnouncementsKey, { kind: 'unavailable' })])
-    expect(down).toContain('お知らせに一時的につながりません。')
-    expect(down).toMatch(/お知らせに一時的につながりません。<\/span><button[^>]*>もう一度読み込む<\/button>/)
+    expect(down).toContain('お知らせを今は表示できません')
+    expect(down).toContain('もう一度読み込む')
   })
 })
 
@@ -344,7 +291,7 @@ describe('announcement pages', () => {
 
   test('the editor is for posters: labelled fields for title, category, body, pinned, publish and end time', () => {
     const member = render([seedMe(mockMember)], <PortalPage config={config} route={{ name: 'newAnnouncement' }} />)
-    expect(member).toContain('お知らせを投稿できるのは、プロジェクトの管理者と編集者だけです。')
+    expect(member).toContain('お知らせを投稿する権限がありません。')
     expect(member).not.toContain('<form')
     const poster = render([seedMe(mockPoster)], <PortalPage config={config} route={{ name: 'newAnnouncement' }} />)
     expect(poster).toMatch(/<label for="([^"]+)"[^>]*>タイトル<\/label>.*<input id="\1" type="text"/)
@@ -373,100 +320,5 @@ describe('announcement pages', () => {
 })
 
 function renderApps(state: HomeState, search = '', language: 'ja' | 'en' = 'ja') {
-  return render([], <HomeApps state={state} stale={false} search={search} q={search} dashboardUrl={config.dashboardUrl} onRetry={() => {}} />, language)
+  return render([], <HomeApps state={state} search={search} actions={[]} dashboardUrl={config.dashboardUrl} onRetry={() => {}} />, language)
 }
-
-describe('provider sections', () => {
-  test('the sections render in server order, after the アプリ block', () => {
-    const html = renderApps({ status: 'ready', home: mockHome() })
-    expect(html.match(/data-portal-section="(\w+)"/g)).toEqual([
-      'data-portal-section="owner"',
-      'data-portal-section="group"',
-      'data-portal-section="project"',
-    ])
-    const owner = html.indexOf('>自分のアプリ</h2>')
-    const group = html.indexOf('>Sales のアプリ</h2>')
-    const company = html.indexOf('>社内のアプリ</h2>')
-    expect(html.indexOf('data-portal-installed=')).toBeLessThan(owner)
-    expect(owner).toBeLessThan(group)
-    expect(group).toBeLessThan(company)
-    // The group path is a muted subtitle under its heading.
-    expect(html).toMatch(/>Sales のアプリ<\/h2><p title="Acme\/Sales"[^>]*>Acme\/Sales<\/p>/)
-    const en = renderApps({ status: 'ready', home: mockHome() }, '', 'en')
-    expect(en).toContain('>My apps</h2>')
-    expect(en).toContain('>Sales apps</h2>')
-    expect(en).toContain('>Company apps</h2>')
-  })
-
-  test('a section with no entries is not rendered', () => {
-    const home = mockHome()
-    home.sections = home.sections.map((section) => (section.relation === 'group' ? { ...section, entries: [] } : section))
-    const html = renderApps({ status: 'ready', home })
-    expect(html).not.toContain('data-portal-section="group"')
-    expect(html).toContain('自分のアプリ')
-  })
-
-  test('ready opens the app in a new tab, preparing is muted and inert, restricted only links to details', () => {
-    const html = renderApps({ status: 'ready', home: mockHome() })
-    expect(html).toMatch(
-      /<a href="https:\/\/expense\.pj-mock\.appthrust\.ink" target="_blank" rel="noreferrer noopener" data-portal-entry="expense" data-portal-entry-state="ready"[^>]*>.*?開く<svg[^>]*>.*?<\/svg><span class="sr-only">（新しいタブで開きます）<\/span>.*?<\/a><\/li>/
-    )
-    const preparing = html.match(/<div aria-disabled="true" data-portal-entry="travel" data-portal-entry-state="preparing"[^>]*>.*?<\/div><\/li>/)?.[0] ?? ''
-    expect(preparing).toContain('opacity-60')
-    expect(preparing).toContain('準備中')
-    expect(preparing).not.toContain('<a ')
-    const restricted = html.match(/<div data-portal-entry="sales-dashboard" data-portal-entry-state="restricted"[^>]*>.*?<\/div><\/li>/)?.[0] ?? ''
-    expect(restricted).toContain('申請が必要')
-    expect(restricted.match(/<a /g)).toHaveLength(1)
-    expect(restricted).toMatch(/<a href="https:\/\/console\.pj-mock\.appthrust\.ink\/apps\/sales-dashboard" target="_blank" rel="noreferrer noopener"[^>]*>詳しく見る/)
-  })
-
-  test('cards show tags as chips and fall back to the default icon for an unknown key', () => {
-    const html = renderApps({ status: 'ready', home: mockHome() })
-    const quote = html.match(/data-portal-entry="quote-maker".*?<\/a><\/li>/)?.[0] ?? ''
-    expect(quote).toContain('lucide-puzzle')
-    expect(quote).toMatch(/<ul aria-label="タグ"[^>]*><li[^>]*>CRM<\/li><li[^>]*>Documents<\/li><\/ul>/)
-  })
-
-  test('an unavailable provider gets one quiet line named by its localized app title; absent says nothing', () => {
-    const home = mockHome()
-    home.sources = [...home.sources, { definitionId: 'knowledge', state: 'absent' }, { definitionId: 'not-installed', state: 'unavailable' }]
-    const ja = renderApps({ status: 'ready', home })
-    expect(ja).toContain('アプリ一覧を取得できませんでした（社内ツールビルダー）')
-    expect(ja).toContain('アプリ一覧を取得できませんでした（not-installed）')
-    expect(ja).not.toContain('data-portal-source-unavailable="knowledge"')
-    expect(ja.indexOf('data-portal-source-unavailable=')).toBeLessThan(ja.indexOf('data-portal-section='))
-    expect(renderApps({ status: 'ready', home }, '', 'en')).toContain("Couldn&#x27;t load apps from Internal Tool Builder")
-  })
-
-  test('no sections with every provider ready is one empty line, worded for a search when there is one', () => {
-    const home: HomeResponse = { ...mockHome(), sections: [], sources: [{ definitionId: 'builder-console', state: 'ready' }] }
-    expect(renderApps({ status: 'ready', home })).toContain('まだアプリが登録されていません')
-    expect(renderApps({ status: 'ready', home }, 'deal')).toContain('見つかりません')
-    expect(renderApps({ status: 'ready', home }, 'deal', 'en')).toContain('No matches')
-    const down: HomeResponse = { ...home, sources: [{ definitionId: 'builder-console', state: 'unavailable' }] }
-    expect(renderApps({ status: 'ready', home: down })).not.toContain('data-portal-apps-empty')
-  })
-
-  test('a search with no matching tile says so in the アプリ block', () => {
-    expect(renderApps({ status: 'ready', home: mockHome() }, 'zzz')).toContain('一致するアプリはありません。')
-  })
-
-  test('loading, denied and unavailable homes show once, under the アプリ heading', () => {
-    expect(renderApps({ status: 'loading' })).toContain('role="status"')
-    const denied = renderApps(new HomeError({ status: 'denied', httpStatus: 403 }).state)
-    expect(denied).toContain('role="alert"')
-    expect(denied).toContain('このアカウントではこのプロジェクトのアプリを一覧できません。')
-    expect(denied).not.toContain('data-portal-apps=')
-    const unavailable = renderApps({ status: 'unavailable' })
-    expect(unavailable.match(/アプリの一覧に一時的につながりません。/g)).toHaveLength(1)
-    expect(unavailable).toContain('もう一度読み込む')
-  })
-
-  test('no raw entry or group id is visible text', () => {
-    const html = renderApps({ status: 'ready', home: mockHome() })
-    expect(html).not.toContain('>grp-sales<')
-    expect(html).not.toContain('>expense<')
-    expect(html).not.toContain('>builder-console<')
-  })
-})

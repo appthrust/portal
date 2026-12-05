@@ -113,8 +113,8 @@ func TestLauncherUsesViewerBearerAndPortalIdentity(t *testing.T) {
 	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &body))
 	require.Equal(t, launcher.Project{ID: "pj-test", Name: "開発チーム"}, body.Project)
 	require.Equal(t, []launcher.Entry{
-		{DefinitionID: "directory", Name: "Directory", Description: "People", Icon: "directory", URL: "https://directory.pj-test.example", Phase: "Degraded"},
-		{DefinitionID: "portal", Name: "Home", Description: "All built-in apps", Icon: "layout-dashboard", URL: "https://home.pj-test.example", Phase: "Ready", Current: true},
+		{InstallationID: "directory", DefinitionID: "directory", Name: "Directory", Description: "People", Icon: "directory", URL: "https://directory.pj-test.example", Phase: "Degraded"},
+		{InstallationID: "portal", DefinitionID: "portal", Name: "Home", Description: "All built-in apps", Icon: "layout-dashboard", URL: "https://home.pj-test.example", Phase: "Ready", Current: true},
 	}, body.Entries)
 	require.EqualValues(t, 3, calls.Load())
 }
@@ -295,6 +295,8 @@ func TestAnnouncementMountAndSwap(t *testing.T) {
 	require.NoError(t, err)
 	routes := []struct{ method, path string }{
 		{"GET", "/api/portal/v1/me"},
+		{"GET", "/api/portal/v1/recent"},
+		{"POST", "/api/portal/v1/recent"},
 		{"GET", "/api/portal/v1/announcements"},
 		{"GET", "/api/portal/v1/announcements/id"},
 		{"POST", "/api/portal/v1/announcements"},

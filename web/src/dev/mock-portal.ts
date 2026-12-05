@@ -1,15 +1,7 @@
-// Dev-only portal contract (design/README.md "API"), in memory:
-// `GET /config` as cmd/server answers it, `GET /launcher` from the shared
-// fixture (@appthrust/app-launcher), `GET /api/portal/v1/home?q=` composed
-// from that fixture (with catalog `locales` on some apps and a catalog
-// category on all but one, covering every purpose group) plus Launch Entries
-// one provider (Builder Console) made for the viewer, with a second provider
-// (Internal Tool Builder) down, and every announcement route with read marks
-// per viewer. `role` switches between a poster (Admin/Editor) and a plain
-// member; `store: 'down'` answers every announcement route and `/me` with
-// `503 portal_store_unavailable`, as a Portal without its database does. Like
-// the edge-fronted server it needs no token: the dev proxy never forwards one.
-import { createMockLauncherHandler, mockLauncherEntries, mockLauncherProject } from '@appthrust/app-launcher'
+// Dev-only, in-memory Craftsman-shaped data: 11 installed apps, 16 provider
+// entries and five announcements. Viewer presets supply capabilities, never
+// role-name-based rendering rules. No real credentials are involved.
+import { createMockLauncherHandler } from '@appthrust/app-launcher'
 import {
   BODY_MAX_BYTES,
   CATEGORIES,
@@ -23,93 +15,46 @@ import {
   type Me,
 } from '../announcements'
 import type { PortalConfig } from '../config'
-import type { AppEntry, AppLocale, GroupRef, HomeResponse, HomeSection, HomeWireBody, InstalledApp } from '../home'
+import type { AppEntry, GroupRef, HomeResponse, HomeSection, HomeWireBody, InstalledApp } from '../home'
+import { isRecentKey } from '../recent'
 
+const mockProject = { id: 'pj-mock', name: 'Craftsman' }
 export const mockConfig: PortalConfig = {
-  projectId: mockLauncherProject.id,
-  publicUrl: `https://home.${mockLauncherProject.id}.appthrust.ink`,
-  dashboardUrl: `https://dashboard.appthrust.ink/dashboard/projects/${mockLauncherProject.id}/marketplace`,
+  projectId: mockProject.id,
+  publicUrl: 'https://home.pj-mock.appthrust.ink',
+  dashboardUrl: 'https://dashboard.appthrust.ink/dashboard/projects/pj-mock/marketplace',
 }
 
-const launcherEntries = mockLauncherEntries('portal')
-const launcher = createMockLauncherHandler(launcherEntries, mockLauncherProject)
+const installed = (definitionId: string, name: string, title: string, description: string, category: string, extra: Partial<InstalledApp> = {}): InstalledApp => ({
+  installationId: `install-${definitionId}`,
+  definitionId,
+  name,
+  description,
+  icon: definitionId,
+  url: `https://${definitionId}.pj-mock.appthrust.ink`,
+  phase: 'Ready',
+  current: false,
+  category,
+  locales: { ja: { title, tagline: description } },
+  ...extra,
+})
 
-// Catalog display text as `GET /api/v1/application-stack-definitions` publishes it: most apps
-// localize both fields in both languages, Knowledge only its Japanese tagline, Memo nothing.
-const LOCALES: Record<string, Record<string, AppLocale>> = {
-  'builder-console': {
-    ja: { title: 'ビルダーコンソール', tagline: 'クラスターを意識せずに、アプリを作ってリリースできます。' },
-    en: { title: 'Builder Console', tagline: 'Build and release apps without touching clusters.' },
-  },
-  directory: {
-    ja: { title: 'ディレクトリ', tagline: 'この組織のメンバー、グループ、プロフィール。' },
-    en: { title: 'Directory', tagline: 'People, groups and profiles of this organisation.' },
-  },
-  portal: { ja: { title: 'ホーム', tagline: '社内のお知らせとアプリをひとつに。' }, en: { title: 'Home', tagline: 'Company news and apps in one place.' } },
-  'tool-builder': {
-    ja: { title: '社内ツールビルダー', tagline: 'プロジェクトのデータでテーブル、フォーム、ダッシュボードを作れます。' },
-    en: { title: 'Internal Tool Builder', tagline: 'Tables, forms and dashboards on your project data.' },
-  },
-  knowledge: { ja: { tagline: 'Notion や esa、手元の資料をまとめて検索し、質問できます。' } },
-}
-
-// Catalog category ids as the catalog publishes them; Vision (below) has none.
-const APP_CATEGORIES: Record<string, string> = {
-  'builder-console': 'build',
-  directory: 'collaborate',
-  portal: 'collaborate',
-  'tool-builder': 'develop',
-  knowledge: 'assist',
-  memo: 'collaborate',
-}
-
-// The launcher fixture plus apps it does not carry: one the Platform read model still reports as
-// `Pending` (observed for `llm`; the shared `/launcher` schema does not know that phase), Peer Bonus,
-// and Vision without a catalog category.
 export const mockInstalledApps: InstalledApp[] = [
-  ...launcherEntries.map((entry) => ({
-    ...entry,
-    category: APP_CATEGORIES[entry.definitionId],
-    ...(LOCALES[entry.definitionId] ? { locales: LOCALES[entry.definitionId] } : {}),
-  })),
-  {
-    definitionId: 'llm',
-    name: 'LLM Gateway',
-    description: 'One endpoint for the language models this Project may use.',
-    icon: 'sparkles',
-    url: 'https://llm.pj-mock.appthrust.ink',
-    phase: 'Pending',
-    current: false,
-    category: 'assist',
-    locales: { ja: { title: 'LLM ゲートウェイ', tagline: 'このプロジェクトで使える言語モデルを、ひとつの窓口から呼び出せます。' } },
-  },
-  {
-    definitionId: 'peerbonus',
-    name: 'Peer Bonus',
-    description: 'Thank a colleague with a few points and a message.',
-    icon: 'peerbonus',
-    url: 'https://peerbonus.pj-mock.appthrust.ink',
-    phase: 'Ready',
-    current: false,
-    category: 'collaborate',
-    locales: {
-      ja: { title: 'ピアボーナス', tagline: '同僚への感謝を、ポイントとメッセージで送れます。' },
-      en: { title: 'Peer Bonus', tagline: 'Thank a colleague with a few points and a message.' },
-    },
-  },
-  {
-    definitionId: 'vision',
-    name: 'Vision',
-    description: 'Read text and tables from scanned documents.',
-    icon: 'vision',
-    url: 'https://vision.pj-mock.appthrust.ink',
-    phase: 'Ready',
-    current: false,
-    locales: { ja: { title: 'ビジョン', tagline: 'スキャンした書類から文字や表を読み取ります。' } },
-  },
+  installed('portal', 'Home', 'ホーム', '社内のお知らせとアプリ', 'collaborate', { current: true }),
+  installed('builder-console', 'Builder Console', 'ビルダーコンソール', 'アプリを作って公開', 'build', { url: 'https://console.pj-mock.appthrust.ink' }),
+  installed('tool-builder', 'Internal Tool Builder', '社内ツールビルダー', '業務のデータでツールを作成', 'develop', { phase: 'Upgrading' }),
+  installed('directory', 'Directory', 'ディレクトリ', 'メンバーとグループを探す', 'collaborate'),
+  installed('memo', 'Memo', 'Memo', '記事を書いて共有', 'collaborate'),
+  installed('knowledge', 'Knowledge', 'Knowledge', '資料をまとめて検索', 'assist', { phase: 'Degraded' }),
+  installed('llm', 'LLM Gateway', 'LLM ゲートウェイ', '言語モデルを呼び出す', 'assist', { phase: 'Pending' }),
+  installed('peerbonus', 'Peer Bonus', 'ピアボーナス', '感謝をポイントで送る', 'collaborate'),
+  installed('vision', 'Vision', 'ビジョン', '書類から文字や表を読む', 'assist'),
+  installed('contacts', 'Contacts', '連絡先', '取引先の連絡先を探す', 'collaborate'),
+  installed('calendar', 'Calendar', 'カレンダー', '予定を確認する', 'collaborate'),
 ]
+const launcher = createMockLauncherHandler(mockInstalledApps.map((app) => ({ ...app, phase: app.phase === 'Pending' ? 'Installing' as const : app.phase })), mockProject)
 
-const SALES: GroupRef = { id: 'grp-sales', name: 'Sales', path: 'Acme/Sales' }
+const SALES: GroupRef = { id: 'grp-sales', name: '営業部', path: 'Craftsman/営業部' }
 const CONSOLE = 'https://console.pj-mock.appthrust.ink'
 
 const app = (id: string, name: string, description: string, icon: string, tags: string[], rest: Partial<AppEntry> = {}): AppEntry => ({
@@ -125,81 +70,72 @@ const app = (id: string, name: string, description: string, icon: string, tags: 
   ...rest,
 })
 
-// Sections in server order (owner → group by path → project), entries by name.
 const SECTIONS: readonly HomeSection[] = [
   {
     relation: 'owner',
     group: null,
     entries: [
-      app('expense', 'Expense Claims', 'Snap a receipt, file the claim and get it approved on the spot.', 'layout-dashboard', ['Finance', 'Workflow'], {
-        relation: 'owner',
-      }),
-      app('travel', 'Travel Requests', 'Book and approve business trips in one form.', 'globe', ['General affairs'], {
-        relation: 'owner',
-        state: 'preparing',
-        url: undefined,
-      }),
+      app('expense', '経費精算', '領収書を撮って申請', 'layout-dashboard', ['Finance', 'Workflow'], { relation: 'owner' }),
+      app('travel', '出張申請', '出張の予定と費用を申請', 'globe', ['General affairs'], { relation: 'owner', state: 'preparing', url: undefined }),
+      app('tasks', 'タスク', '自分の仕事を整理', 'list', ['Workflow'], { relation: 'owner' }),
+      app('notes', '作業メモ', '日々の記録を残す', 'memo', ['Notes'], { relation: 'owner' }),
     ],
   },
   {
     relation: 'group',
     group: SALES,
     entries: [
-      app('deal-pipeline', 'Deal Pipeline', 'Every open deal by stage, owner and expected close date.', 'database', ['CRM'], {
-        relation: 'group',
-        group: SALES,
+      app('deal-pipeline', '案件一覧', '案件を段階ごとに確認', 'database', ['CRM'], { relation: 'group', group: SALES }),
+      app('quote-maker', '見積作成', '価格表から PDF を作る', 'receipt', ['CRM', 'Documents'], { relation: 'group', group: SALES }),
+      app('sales-dashboard', '売上集計', '地域と月ごとの売上', 'layout-dashboard', ['Reporting'], {
+        relation: 'group', group: SALES, state: 'restricted', url: undefined, detailUrl: `${CONSOLE}/apps/sales-dashboard`,
       }),
-      app('quote-maker', 'Quote Maker', 'Quotes from the price list, as PDFs your customers can sign.', 'receipt', ['CRM', 'Documents'], {
-        relation: 'group',
-        group: SALES,
-      }),
-      app('sales-dashboard', 'Sales Dashboard', 'Revenue by region and month, refreshed every morning.', 'layout-dashboard', ['Reporting'], {
-        relation: 'group',
-        group: SALES,
-        state: 'restricted',
-        url: undefined,
-        detailUrl: `${CONSOLE}/apps/sales-dashboard`,
-      }),
+      app('customers', '顧客管理', '顧客とのやり取りを記録', 'directory', ['CRM'], { relation: 'group', group: SALES }),
     ],
   },
   {
     relation: 'project',
     group: null,
     entries: [
-      app('asset-register', 'Asset Register', 'Laptops, phones and licences: who has what.', 'database', ['IT']),
-      app('company-faq', 'Company FAQ', 'Answers to the questions everyone asks in their first month.', 'knowledge', []),
-      app('room-booking', 'Meeting Rooms', 'Find a free room and book it for your next meeting.', 'globe', ['General affairs']),
-      app('timesheets', 'Timesheets', 'Log hours per project; your manager signs off weekly.', 'terminal', ['HR', 'Workflow']),
+      app('asset-register', '備品台帳', '誰が何を持っているか', 'database', ['IT']),
+      app('company-faq', '社内 FAQ', 'よくある質問を調べる', 'knowledge', []),
+      app('room-booking', '会議室予約', '空きを探して予約', 'globe', ['General affairs']),
+      app('timesheets', '勤怠記録', '勤務時間を記録する', 'terminal', ['HR', 'Workflow']),
+      app('leave', '休暇申請', '休暇を申請して確認', 'calendar', ['HR']),
+      app('payslips', '給与明細', '毎月の明細を確認', 'receipt', ['HR']),
+      app('helpdesk', '問い合わせ', '社内の困り事を相談', 'message-circle', ['IT']),
+      app('assistant', '文章アシスタント', '文章の下書きを作る', 'sparkles', ['AI']),
     ],
   },
 ]
 
-/** The mock home: provider entries whose name contains `q` (case-insensitive); empty sections are dropped. */
-export function mockHome(q = ''): HomeResponse {
+/** Filtering mirrors provider search; the app itself fetches the full list. */
+export function mockHome(q = '', providerDown = false): HomeResponse {
   const needle = q.trim().toLowerCase()
   const sections = SECTIONS.map((section) => ({
     ...section,
-    entries: section.entries.filter((entry) => entry.name.toLowerCase().includes(needle)),
+    entries: section.entries.filter((entry) => !providerDown && `${entry.name}\n${entry.description}\n${entry.tags.join('\n')}`.toLowerCase().includes(needle)),
   })).filter((section) => section.entries.length > 0)
   return {
-    project: mockLauncherProject,
+    project: mockProject,
     installedApps: mockInstalledApps,
     sections,
     sources: [
-      { definitionId: 'builder-console', state: 'ready' },
-      { definitionId: 'tool-builder', state: 'unavailable' },
+      { definitionId: 'builder-console', state: providerDown ? 'unavailable' : 'ready' },
+      { definitionId: 'tool-builder', state: 'ready' },
     ],
   }
 }
 
 /** `mockHome` as cmd/server sends it (installed apps under the wire key `builtinApps`). */
-export function mockHomeBody(q = ''): HomeWireBody {
-  const { installedApps, ...rest } = mockHome(q)
+export function mockHomeBody(q = '', providerDown = false): HomeWireBody {
+  const { installedApps, ...rest } = mockHome(q, providerDown)
   return { ...rest, builtinApps: installedApps }
 }
 
-export const mockPoster: Me = { subject: 'user-hanako', name: '佐藤 花子', canPost: true }
-export const mockMember: Me = { subject: 'user-taro', name: '山田 太郎', canPost: false }
+export const mockPoster: Me = { subject: 'user-hanako', name: '佐藤 花子', canPost: true, actions: ['project.application.write', 'project.manage'] }
+export const mockMember: Me = { subject: 'user-taro', name: '山田 太郎', canPost: false, actions: ['project.application.read'] }
+export const mockGuest: Me = { subject: 'user-guest', name: '利用者', canPost: false, actions: [] }
 
 type StoredAnnouncement = Omit<Announcement, 'state' | 'read' | 'excerpt'>
 
@@ -281,10 +217,6 @@ function seedAnnouncements(now: number): StoredAnnouncement[] {
       -3 * DAY
     ),
     seed(5, '健康診断の予約受付を開始しました', '今年度の健康診断の予約を受け付けています。11月末までに予約してください。', 'info', -7 * DAY),
-    seed(6, '新しい経費精算アプリを導入しました', '12月から経費精算は新しいアプリで行います。使い方の説明会は11月中に開きます。', 'info', -12 * DAY),
-    seed(7, 'オフィスの複合機を入れ替えました', '3階の複合機が新しくなりました。印刷には社員証でのログインが必要です。', 'info', -20 * DAY),
-    seed(8, '冬季賞与の支給日について', '冬季賞与は12月10日（水）に支給します。明細は給与アプリで確認できます。', 'important', 2 * DAY, { author: HANAKO }),
-    seed(9, '夏季休暇の取得について', '夏季休暇は7月から9月の間に3日間取得できます。', 'info', -90 * DAY, { expiresOffset: -60 * DAY }),
   ]
 }
 
@@ -297,14 +229,15 @@ const POST_FIELDS = ['title', 'body', 'category', 'pinned', 'publishedAt', 'expi
 // cmd/server's wording for a body its JSON decoder rejects (wrong types, unknown fields).
 const BAD_FIELDS = 'Request body contains invalid or unknown fields'
 
-export type MockOptions = { role?: 'poster' | 'viewer'; store?: 'up' | 'down'; now?: () => Date }
+export type MockOptions = { viewer?: 'poster' | 'member' | 'guest'; store?: 'up' | 'down'; providerDown?: boolean; recentDown?: boolean; recentKeys?: string[]; now?: () => Date }
 
 /**
  * The whole portal API in memory. Answers `undefined` for anything it does not
  * serve (the server turns that into 404). Each call keeps its own announcements and read marks.
  */
-export function createPortalMock({ role = 'poster', store = 'up', now = () => new Date() }: MockOptions = {}) {
-  const viewer = role === 'poster' ? mockPoster : mockMember
+export function createPortalMock({ viewer: preset = 'poster', store = 'up', providerDown = false, recentDown = false, recentKeys = [], now = () => new Date() }: MockOptions = {}) {
+  const viewer = preset === 'poster' ? mockPoster : preset === 'guest' ? mockGuest : mockMember
+  let recent = recentKeys.slice(0, 8)
   const announcements = seedAnnouncements(now().getTime())
   // Everyone has read the older notices; the viewer has not read the newest ones.
   const reads = new Map<string, Set<string>>([[viewer.subject, new Set(announcements.slice(4).map((item) => item.id))]])
@@ -465,7 +398,18 @@ export function createPortalMock({ role = 'poster', store = 'up', now = () => ne
   return async function portalRoutes(request: Request): Promise<Response | undefined> {
     const url = new URL(request.url)
     if (request.method === 'GET' && url.pathname === '/config') return json(mockConfig)
-    if (request.method === 'GET' && url.pathname === '/api/portal/v1/home') return json(mockHomeBody(url.searchParams.get('q') ?? ''))
+    if (request.method === 'GET' && url.pathname === '/api/portal/v1/home') return json(mockHomeBody(url.searchParams.get('q') ?? '', providerDown))
+    if (url.pathname === '/api/portal/v1/recent') {
+      if (store === 'down' || recentDown) return fail(503, 'portal_store_unavailable', 'Recent apps are not available')
+      if (request.method === 'GET') return json({ keys: recent })
+      if (request.method === 'POST') {
+        const body = await readJson(request)
+        if (body instanceof Response) return body
+        if (Object.keys(body).length !== 1 || !isRecentKey(body.key)) return fail(400, 'invalid', 'key is invalid')
+        recent = [body.key, ...recent.filter((key) => key !== body.key)].slice(0, 8)
+        return noContent()
+      }
+    }
     if (url.pathname === '/api/portal/v1/me' || url.pathname.startsWith('/api/portal/v1/announcements')) {
       if (store === 'down') return fail(503, 'portal_store_unavailable', 'Announcements are not available yet')
       return announcementRoutes(request, url)

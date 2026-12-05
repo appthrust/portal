@@ -52,7 +52,7 @@ func newTestComposer(t *testing.T, links []platformclient.AppInstallationLink, n
 			_ = json.NewEncoder(w).Encode(platformclient.Project{ID: "pj-test", Name: r.Header.Get("Authorization")})
 		case builtinAppsPath:
 			_ = json.NewEncoder(w).Encode(map[string]any{"data": []platformclient.AppInstallation{
-				{DefinitionID: "portal", Phase: "Ready", URL: "https://custom.example/home", Display: platformclient.AppInstallationDisplay{Icon: "home"}},
+				{ID: "installed-portal", DefinitionID: "portal", Phase: "Ready", URL: "https://custom.example/home", Display: platformclient.AppInstallationDisplay{Icon: "home"}},
 			}})
 		case definitionsPath:
 			_ = json.NewEncoder(w).Encode(map[string]any{"data": []platformclient.ApplicationStackDefinition{
@@ -129,7 +129,7 @@ func TestComposerPartialProviderFailure(t *testing.T) {
 			page, err := composer.Home(context.Background(), "viewer", bearer, "")
 			require.NoError(t, err)
 			require.Equal(t, launcher.Project{ID: "pj-test", Name: bearer}, page.Project)
-			require.Equal(t, []launcher.Entry{{DefinitionID: "portal", Name: "Home", Icon: "home", URL: "https://custom.example/home", Phase: "Ready", Current: true}}, page.AppInstallations)
+			require.Equal(t, []launcher.Entry{{InstallationID: "installed-portal", DefinitionID: "portal", Name: "Home", Icon: "home", URL: "https://custom.example/home", Phase: "Ready", Current: true}}, page.AppInstallations)
 			require.Equal(t, []Source{{DefinitionID: "alpha", State: "ready"}, {DefinitionID: "zulu", State: "unavailable"}}, page.Sources)
 			require.Equal(t, []Section{{Relation: launcherentries.Owner, Entries: []Entry{{Entry: entry, SourceDefinitionID: "alpha"}}}}, page.Sections)
 			require.EqualValues(t, 2, started.Load())
@@ -414,5 +414,5 @@ func TestHandlerSuccessWireShapeAndUnicodeQuery(t *testing.T) {
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 	require.Equal(t, "private, no-store", response.Header().Get("Cache-Control"))
 	require.Equal(t, "application/json", response.Header().Get("Content-Type"))
-	require.JSONEq(t, `{"project":{"id":"pj-test","name":"bearer authenticated-verbatim"},"builtinApps":[{"definitionId":"portal","name":"Home","description":"","icon":"home","url":"https://custom.example/home","phase":"Ready","current":true}],"sections":[{"relation":"owner","group":null,"entries":[{"id":"app","name":"App","description":"Internal","icon":"app","relation":"owner","state":"preparing","tags":[],"sourceDefinitionId":"alpha"}]}],"sources":[{"definitionId":"alpha","state":"ready"}]}`, response.Body.String())
+	require.JSONEq(t, `{"project":{"id":"pj-test","name":"bearer authenticated-verbatim"},"builtinApps":[{"installationId":"installed-portal","definitionId":"portal","name":"Home","description":"","icon":"home","url":"https://custom.example/home","phase":"Ready","current":true}],"sections":[{"relation":"owner","group":null,"entries":[{"id":"app","name":"App","description":"Internal","icon":"app","relation":"owner","state":"preparing","tags":[],"sourceDefinitionId":"alpha"}]}],"sources":[{"definitionId":"alpha","state":"ready"}]}`, response.Body.String())
 }

@@ -27,7 +27,7 @@ export type AnnouncementSummary = {
 }
 export type Announcement = AnnouncementSummary & { body: string }
 export type AnnouncementPage = { items: AnnouncementSummary[]; nextCursor: string; unreadCount: number }
-export type Me = { subject: string; name: string; canPost: boolean }
+export type Me = { subject: string; name: string; canPost: boolean; actions: string[] }
 
 /** `POST /announcements`; omitted fields take the server defaults (`info`, not pinned, now, no end). */
 export type AnnouncementInput = {
@@ -106,7 +106,8 @@ function oneOf<T extends string>(value: unknown, allowed: readonly string[]): T 
 
 export function parseMe(value: unknown): Me {
   const body = record(value)
-  return { subject: text(body.subject), name: text(body.name), canPost: bool(body.canPost) }
+  if (!Array.isArray(body.actions)) throw new InvalidBody()
+  return { subject: text(body.subject), name: text(body.name), canPost: bool(body.canPost), actions: body.actions.map(text) }
 }
 
 export function parseSummary(value: unknown): AnnouncementSummary {
@@ -241,7 +242,7 @@ export function homeOrder(items: readonly AnnouncementSummary[]): AnnouncementSu
 }
 
 /** How many rows the home block shows, and how many it asks for so pinned and important ones can rise. */
-export const HOME_ROWS = 5
+export const HOME_ROWS = 3
 export const HOME_FETCH_LIMIT = 20
 export const PAGE_LIMIT = 20
 

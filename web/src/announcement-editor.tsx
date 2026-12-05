@@ -37,14 +37,14 @@ const HINT = 'mt-1 text-xs leading-5 text-stone-500'
 export function AnnouncementEditor({ id, canPost, storeUnavailable }: { id?: string; canPost: boolean | undefined; storeUnavailable: boolean }) {
   const { t } = useText()
   const heading = id === undefined ? t('portal.news.write') : t('portal.editor.editTitle')
-  useDocumentTitle(heading, t('portal.title'))
+  useDocumentTitle(heading, t('portal.apps.title'))
   return (
     <div data-portal-editor="" className="max-w-3xl">
       <BackLink to={paths.announcements}>{t('portal.news.back')}</BackLink>
       <h1 className="mb-4 text-xl font-semibold tracking-tight text-stone-900">{heading}</h1>
       {storeUnavailable ? (
         <p data-portal-news-store-unavailable="" className="text-sm text-stone-500">
-          {t('portal.news.storeUnavailable')}
+          {t('portal.news.unavailable')}
         </p>
       ) : canPost === undefined ? (
         <p role="status" className="text-sm text-stone-500">
@@ -93,7 +93,7 @@ function saveFailureText(failure: ApiFailure, t: Translate): string {
     case 'notFound':
       return t('portal.editor.error.notFound')
     case 'storeUnavailable':
-      return t('portal.news.storeUnavailable')
+      return t('portal.news.unavailable')
     case 'unavailable':
       return t('portal.editor.error.unavailable')
   }

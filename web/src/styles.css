@@ -100,3 +100,12 @@
     @apply bg-stone-50 font-semibold;
   }
 }
+
+/* The announcement list keeps its full reading layout outside the compact home. */
+@layer components {
+  @media (width < 40rem) {
+    .portal-home-news ul > li:not(:first-child) {
+      display: none;
+    }
+  }
+}

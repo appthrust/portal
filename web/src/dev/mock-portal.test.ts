@@ -34,28 +34,20 @@ describe('portal mock server: home', () => {
     const response = await client().get('/launcher')
     expect(response?.status).toBe(200)
     const body = LauncherResponse.parse(await response?.json())
-    expect(body.project).toEqual({ id: 'pj-mock', name: 'app-console-proof' })
+    expect(body.project).toEqual({ id: 'pj-mock', name: 'Craftsman' })
     expect(body.entries.filter((item) => item.current).map((item) => item.definitionId)).toEqual(['portal'])
     expect(body.entries.map((item) => item.phase)).toEqual(expect.arrayContaining(['Degraded', 'Upgrading']))
   })
 
-  test('GET /api/portal/v1/home answers three sections, one ready and one unavailable source, and localized installed apps', async () => {
-    const home = parseHome(await (await client().get('/api/portal/v1/home'))?.json())
-    expect(home.sections.map((section) => [section.relation, section.group?.name ?? null, section.entries.length])).toEqual([
-      ['owner', null, 2],
-      ['group', 'Sales', 3],
-      ['project', null, 4],
-    ])
-    expect(home.sources).toEqual([
-      { definitionId: 'builder-console', state: 'ready' },
-      { definitionId: 'tool-builder', state: 'unavailable' },
-    ])
-    expect(home.installedApps.filter((app) => app.locales).length).toBeGreaterThan(0)
-    expect(home.installedApps.filter((app) => !app.locales).length).toBeGreaterThan(0)
+  test('a failed provider leaves installations available in the home response', async () => {
+    const home = parseHome(await (await client({ providerDown: true }).get('/api/portal/v1/home'))?.json())
+    expect(home.sections).toEqual([])
+    expect(home.sources).toContainEqual({ definitionId: 'builder-console', state: 'unavailable' })
+    expect(home.installedApps.find((app) => app.definitionId === 'directory')?.installationId).toBe('install-directory')
   })
 
   test('GET /api/portal/v1/home?q= keeps entries whose name matches and drops emptied sections', async () => {
-    const home = parseHome(await (await client().get('/api/portal/v1/home?q=DEAL'))?.json())
+    const home = parseHome(await (await client().get('/api/portal/v1/home?q=案件'))?.json())
     expect(home.sections.map((section) => section.entries.map((entry) => entry.id))).toEqual([['deal-pipeline']])
   })
 
@@ -68,11 +60,12 @@ describe('portal mock server: home', () => {
 describe('portal mock server: announcements', () => {
   test('GET /me names the viewer and whether they can post', async () => {
     expect(parseMe(await (await client().get('/api/portal/v1/me'))?.json())).toEqual(mockPoster)
-    expect(parseMe(await (await client({ role: 'viewer' }).get('/api/portal/v1/me'))?.json())).toEqual(mockMember)
+    expect(parseMe(await (await client({ viewer: 'member' }).get('/api/portal/v1/me'))?.json())).toEqual(mockMember)
+    expect(parseMe(await (await client({ viewer: 'guest' }).get('/api/portal/v1/me'))?.json()).actions).toEqual([])
   })
 
   test('the published list is pinned first, then newest first, with an unread count over every published one', async () => {
-    const page = await client({ role: 'viewer' }).page()
+    const page = await client({ viewer: 'member' }).page()
     expect(page.items.every((item) => item.state === 'published')).toBe(true)
     expect(page.items[0].pinned).toBe(true)
     const rest = page.items.slice(1).map((item) => Date.parse(item.publishedAt))
@@ -82,10 +75,14 @@ describe('portal mock server: announcements', () => {
     expect(page.nextCursor).toBe('')
   })
 
-  test('posters list scope=all with scheduled and expired ones; members get 403', async () => {
-    const all = await client().page('/api/portal/v1/announcements?scope=all')
-    expect(new Set(all.items.map((item) => item.state))).toEqual(new Set(['published', 'scheduled', 'expired']))
-    expect((await client({ role: 'viewer' }).get('/api/portal/v1/announcements?scope=all'))?.status).toBe(403)
+  test('posters list scheduled and expired items; members cannot request all', async () => {
+    const mock = client()
+    await mock.call('POST', '/api/portal/v1/announcements', { title: 'Scheduled', body: '', publishedAt: '2026-12-01T00:00:00Z' })
+    await mock.call('POST', '/api/portal/v1/announcements', { title: 'Expired', body: '', publishedAt: '2026-10-01T00:00:00Z', expiresAt: '2026-10-02T00:00:00Z' })
+    const all = await mock.page('/api/portal/v1/announcements?scope=all')
+    expect(all.items.some((item) => item.state === 'scheduled')).toBe(true)
+    expect(all.items.some((item) => item.state === 'expired')).toBe(true)
+    expect((await client({ viewer: 'member' }).get('/api/portal/v1/announcements?scope=all'))?.status).toBe(403)
   })
 
   test('limit and cursor page through the list; bad parameters are invalid', async () => {
@@ -98,7 +95,7 @@ describe('portal mock server: announcements', () => {
   })
 
   test('opening marks read and lowers the unread count; read-all clears it', async () => {
-    const mock = client({ role: 'viewer' })
+    const mock = client({ viewer: 'member' })
     const before = await mock.page()
     const unread = before.items.find((item) => !item.read)
     if (!unread) throw new Error('the seed has unread announcements')
@@ -108,15 +105,15 @@ describe('portal mock server: announcements', () => {
     expect((await mock.page()).unreadCount).toBe(0)
   })
 
-  test('members cannot see, read or write anything but published ones', async () => {
-    const all = await client().page('/api/portal/v1/announcements?scope=all')
-    const scheduled = all.items.find((item) => item.state === 'scheduled')
-    if (!scheduled) throw new Error('the seed has a scheduled announcement')
-    const member = client({ role: 'viewer' })
-    expect((await member.get(`/api/portal/v1/announcements/${scheduled.id}`))?.status).toBe(404)
-    expect((await member.call('PUT', `/api/portal/v1/announcements/${scheduled.id}/read`))?.status).toBe(404)
+  test('members cannot see expired notices or write announcements', async () => {
+    let at = NOW
+    const member = client({ viewer: 'member', now: () => at })
+    const pinned = (await member.page()).items[0]
+    at = new Date(NOW.getTime() + 60 * 24 * 60 * 60 * 1000)
+    expect((await member.get(`/api/portal/v1/announcements/${pinned.id}`))?.status).toBe(404)
+    expect((await member.call('PUT', `/api/portal/v1/announcements/${pinned.id}/read`))?.status).toBe(404)
     expect((await member.call('POST', '/api/portal/v1/announcements', { title: 'x', body: '' }))?.status).toBe(403)
-    expect((await member.call('DELETE', `/api/portal/v1/announcements/${scheduled.id}`))?.status).toBe(403)
+    expect((await member.call('DELETE', `/api/portal/v1/announcements/${pinned.id}`))?.status).toBe(403)
   })
 
   test('posters create, edit and delete; invariants and unknown fields are rejected as invalid', async () => {
@@ -163,5 +160,26 @@ describe('portal mock server: announcements', () => {
   test('the excerpt is plain text without Markdown syntax, at most 160 characters', () => {
     expect(excerptOf('# 見出し\n\n- **太字** と [リンク](https://x.example)\n\n| a |\n| --- |')).toBe('見出し 太字 と リンク a')
     expect([...excerptOf('あ'.repeat(200))]).toHaveLength(160)
+  })
+})
+
+describe('recent usage', () => {
+  test('writes deduplicate, order newest first, cap at eight and reject invalid keys', async () => {
+    const mock = client()
+    for (let i = 0; i < 9; i++) expect((await mock.call('POST', '/api/portal/v1/recent', { key: `installation:app-${i}` }))?.status).toBe(204)
+    await mock.call('POST', '/api/portal/v1/recent', { key: 'installation:app-2' })
+    expect(await (await mock.get('/api/portal/v1/recent'))?.json()).toEqual({ keys: [
+      'installation:app-2', 'installation:app-8', 'installation:app-7', 'installation:app-6',
+      'installation:app-5', 'installation:app-4', 'installation:app-3', 'installation:app-1',
+    ] })
+    expect((await mock.call('POST', '/api/portal/v1/recent', { key: 'bad key' }))?.status).toBe(400)
+    expect(await (await client().get('/api/portal/v1/recent'))?.json()).toEqual({ keys: [] })
+  })
+
+  test('recent failure does not fail home or announcements', async () => {
+    const mock = client({ recentDown: true })
+    expect((await mock.get('/api/portal/v1/recent'))?.status).toBe(503)
+    expect((await mock.get('/api/portal/v1/home'))?.status).toBe(200)
+    expect((await mock.get('/api/portal/v1/announcements'))?.status).toBe(200)
   })
 })

@@ -82,6 +82,7 @@ func newHandler(staticDir, platformAPIURL, projectID string, authenticator *iden
 	mux.Handle("GET /launcher", launcher.NewHandler(catalog, authenticator.Authenticate))
 	mux.Handle("GET /api/portal/v1/home", home.NewHandler(composer, authenticator.Authenticate))
 	mux.Handle("/api/portal/v1/me", notices)
+	mux.Handle("/api/portal/v1/recent", notices)
 	mux.Handle("/api/portal/v1/announcements", notices)
 	mux.Handle("/api/portal/v1/announcements/", notices)
 	mux.Handle("GET /releasez", releaseidentity.NewHandler("PORTAL", func(w http.ResponseWriter, r *http.Request) {
