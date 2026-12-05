@@ -96,8 +96,8 @@ describe('announcement requests', () => {
   })
 
   test('reads are same-origin, uncached GETs that accept JSON', async () => {
-    const api = recorder(respond(200, { subject: 'user-1', name: '佐藤 花子', canPost: true }))
-    expect(await fetchMe(api.fetch)).toEqual({ subject: 'user-1', name: '佐藤 花子', canPost: true })
+    const api = recorder(respond(200, { subject: 'user-1', name: '佐藤 花子', canPost: true, actions: ['project.application.write'] }))
+    expect(await fetchMe(api.fetch)).toEqual({ subject: 'user-1', name: '佐藤 花子', canPost: true, actions: ['project.application.write'] })
     expect(api.calls[0].input).toBe('/api/portal/v1/me')
     expect(api.calls[0].init).toMatchObject({ credentials: 'same-origin', cache: 'no-store', headers: { Accept: 'application/json' } })
     expect(api.calls[0].init?.method).toBeUndefined()

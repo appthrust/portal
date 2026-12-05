@@ -17,7 +17,7 @@ import (
 	"github.com/appthrust/appserver-go/appserver/platformclient"
 )
 
-// Repository exposes aggregate operations, keeping PATCH and read marks atomic.
+// Repository exposes aggregate operations, keeping mutations and read marks atomic.
 type Repository interface {
 	Check(context.Context) error
 	List(context.Context, string, ListOptions, time.Time) (Page, error)
@@ -27,6 +27,8 @@ type Repository interface {
 	Delete(context.Context, string) error
 	MarkRead(context.Context, string, string, bool, time.Time) error
 	MarkAllRead(context.Context, string, time.Time) error
+	Recent(context.Context, string) ([]string, error)
+	OpenRecent(context.Context, string, string, time.Time) error
 }
 
 type AccessClient interface {
@@ -55,6 +57,7 @@ type request struct {
 	bearer  string
 	author  Author
 	canPost bool
+	actions []string
 	now     time.Time
 }
 
@@ -66,6 +69,8 @@ func New(database Repository, authenticate launcher.AuthenticateFunc, platform A
 	}
 	a := &api{store: database, authenticate: authenticate, platform: platform, names: names, now: now, mux: http.NewServeMux()}
 	a.route("GET /api/portal/v1/me", false, a.me)
+	a.route("GET /api/portal/v1/recent", false, a.recent)
+	a.route("POST /api/portal/v1/recent", false, a.openRecent)
 	a.route("GET /api/portal/v1/announcements", false, a.list)
 	a.route("GET /api/portal/v1/announcements/{id}", false, a.get)
 	a.route("POST /api/portal/v1/announcements", true, a.create)
@@ -137,6 +142,9 @@ func (a *api) route(pattern string, poster bool, fn endpoint) {
 		}
 		s := &request{w: w, r: r, bearer: bearer, author: Author{Subject: claims.Principal.Subject, Name: claims.Name},
 			canPost: CanPost(access.Role, !access.NotMember), now: a.now().UTC()}
+		if !access.NotMember {
+			s.actions = access.Actions
+		}
 		if s.author.Name == "" {
 			s.author.Name = s.author.Subject
 		}
@@ -157,29 +165,28 @@ func (a *api) route(pattern string, poster bool, fn endpoint) {
 	})
 }
 
-func decode(s *request) (Changes, error) {
-	var changes Changes
+func decode(s *request, target any) error {
 	mediaType, _, err := mime.ParseMediaType(s.r.Header.Get("Content-Type"))
 	if err != nil || mediaType != "application/json" {
-		return changes, invalid("Content-Type must be application/json")
+		return invalid("Content-Type must be application/json")
 	}
 	body, err := io.ReadAll(http.MaxBytesReader(s.w, s.r.Body, 64<<10))
 	if err != nil {
-		return changes, invalid("Request body exceeds the size limit")
+		return invalid("Request body exceeds the size limit")
 	}
 	body = bytes.TrimSpace(body)
 	if len(body) == 0 || body[0] != '{' {
-		return changes, invalid("Request body must be a JSON object")
+		return invalid("Request body must be a JSON object")
 	}
 	decoder := json.NewDecoder(bytes.NewReader(body))
 	decoder.DisallowUnknownFields()
-	if decoder.Decode(&changes) != nil {
-		return changes, invalid("Request body contains invalid or unknown fields")
+	if decoder.Decode(target) != nil {
+		return invalid("Request body contains invalid or unknown fields")
 	}
 	if decoder.Decode(new(any)) != io.EOF {
-		return changes, invalid("Request body must contain one JSON object")
+		return invalid("Request body must contain one JSON object")
 	}
-	return changes, nil
+	return nil
 }
 
 // me names the caller by their Directory profile only: the token's name is
@@ -188,11 +195,15 @@ func (a *api) me(s *request) (any, int, error) {
 	if err := a.store.Check(s.r.Context()); err != nil {
 		return nil, 0, err
 	}
+	if s.actions == nil {
+		s.actions = []string{}
+	}
 	return struct {
-		Subject string `json:"subject"`
-		Name    string `json:"name"`
-		CanPost bool   `json:"canPost"`
-	}{s.author.Subject, a.displayName(s), s.canPost}, http.StatusOK, nil
+		Subject string   `json:"subject"`
+		Name    string   `json:"name"`
+		CanPost bool     `json:"canPost"`
+		Actions []string `json:"actions"`
+	}{s.author.Subject, a.displayName(s), s.canPost, s.actions}, http.StatusOK, nil
 }
 
 func (a *api) list(s *request) (any, int, error) {
@@ -230,8 +241,8 @@ func (a *api) get(s *request) (any, int, error) {
 }
 
 func (a *api) create(s *request) (any, int, error) {
-	changes, err := decode(s)
-	if err != nil {
+	var changes Changes
+	if err := decode(s, &changes); err != nil {
 		return nil, 0, err
 	}
 	// The author snapshot prefers the Directory name and falls back to the token's.
@@ -247,8 +258,8 @@ func (a *api) create(s *request) (any, int, error) {
 }
 
 func (a *api) patch(s *request) (any, int, error) {
-	changes, err := decode(s)
-	if err != nil {
+	var changes Changes
+	if err := decode(s, &changes); err != nil {
 		return nil, 0, err
 	}
 	item, err := a.store.Patch(s.r.Context(), s.r.PathValue("id"), s.author.Subject, changes, s.now)

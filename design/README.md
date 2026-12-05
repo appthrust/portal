@@ -1,7 +1,10 @@
 # Portal as an intranet home: announcements and a Japanese-first page
 
-Status: design (2026-11-10). First target: Project `pj-a167a047c8d3` on the
-Craftsman estate (`https://home.pj-a167a047c8d3.platform.craftsman-software.com`).
+Status: implemented server contracts, updated 2026-12-05. First target: Project
+`pj-a167a047c8d3` on Craftsman
+(`https://portal.pj-a167a047c8d3.platform.craftsman-software.com`).
+The intranet Portal's automatic hostname label is `portal`, as declared in
+`catalog/intranet-portal/entry.yaml`; the legacy `portal` definition used `home`.
 
 ## Problem
 
@@ -36,6 +39,7 @@ images, e-mail or chat notification, AppThrust product news (that is the
 | --- | --- | --- | --- |
 | **Announcement** | Portal; written through the API by a poster | created, edited, deleted (hard delete) | `title` 1–120 characters after trimming; `body` Markdown, at most 20 KiB; `category ∈ {info, important, event}`; `publishedAt` is always set (defaults to creation time); `expiresAt`, when set, is after `publishedAt`. |
 | **Read mark** | the viewer, for themselves only | upserted on open; deleted with its announcement | one row per (announcement, subject). |
+| **Recently opened app** | the viewer, for themselves only | upserted on open; oldest entries pruned | one row per (subject, opaque key); retain at most 20 per subject and return the newest 8. |
 
 Visibility is derived, never stored: an announcement is `scheduled` while
 `publishedAt > now`, `expired` once `expiresAt <= now`, otherwise `published`.
@@ -44,7 +48,7 @@ installation's own database.
 
 Apps on the home stay provider-owned: installed apps come from the Platform
 read model, launch entries from `launcher.entries/v1` providers. Portal adds
-no app data of its own.
+no app inventory or visibility policy of its own.
 
 ## Authorization
 
@@ -62,6 +66,31 @@ Platform API with the viewer's own token, and a Project role granted through a
 group is matched on the token's `groups` claim; without it a member who has
 access only through a group is refused `project.read` and sees no apps
 (observed on Craftsman, 2026-11-10).
+
+### User entrance actions and recent apps
+
+`GET /me` copies the viewer's Project `actions` from Platform
+`GET /api/v1/projects/{id}/access`, through `platformclient.ProjectAccess.Actions`.
+Non-members receive `[]`, never `null`. The SDK caches these actions with
+membership for 60 seconds. Cross-entrance links use these actions, not role
+names; the existing announcement `canPost` contract is unchanged.
+
+Recently opened apps use the same verified `Principal.Subject` as announcement
+read marks, in the installation's database. Any signed-in user can read or
+update only their own history; access keys are rejected. No subject is accepted
+from the request. History does not grant app access: providers still decide
+visibility, and the UI only shows keys present in the current inventory.
+`builtinApps[].installationId` copies Platform's installation `id`; it is not
+derived from `definitionId`.
+
+`intranet-portal` alone provides `project.home/v1`, declaring it a candidate
+Project entrance. This marker has no callable API. Platform selects an
+entrance only when exactly one installation provides it. The legacy
+`catalog/entry.yaml` does not declare it. Customer-owned hostnames use the
+existing Custom Domain feature; Portal does not synthesize app URLs.
+
+Design history: Nexus `50-projects/appthrust/features/user-entrance/`
+(`README.md` D6/D10/U2/U3, `ux-design.md` SC1 and per-person state).
 
 ## API (`/api/portal/v1`)
 
@@ -93,7 +122,9 @@ type Announcement = AnnouncementSummary & { body: string }
 
 | Method & path | Request | Response |
 | --- | --- | --- |
-| `GET /me` | | `200 { subject, name, canPost }` |
+| `GET /me` | | `200 { subject, name, canPost, actions: string[] }` |
+| `GET /recent` | | `200 { keys: string[] }`; newest first, at most 8; `[]` when empty |
+| `POST /recent` | `{ key: string }`; 1–256 characters matching `^[A-Za-z0-9._:/-]+$` | `204`; upsert with the injected current time and atomically retain the newest 20 for this subject |
 | `GET /announcements?scope=&limit=&cursor=` | `scope=published` (default) or `all` (posters only, else 403); `limit` 1–50, default 20 | `200 { items: AnnouncementSummary[], nextCursor: string, unreadCount: number }`; order `pinned` first, then `publishedAt` descending, then `id` descending; `nextCursor` is `""` on the last page; `unreadCount` counts every unread `published` announcement, not only this page |
 | `GET /announcements/{id}` | | `200 Announcement`; a non-poster gets 404 for anything not `published` |
 | `POST /announcements` | `{ title, body, category?, pinned?, publishedAt?, expiresAt? }`; defaults `info`, `false`, now, `null` | `201 Announcement` |
@@ -105,6 +136,14 @@ type Announcement = AnnouncementSummary & { body: string }
 Errors: `400 invalid`, `401 unauthenticated`, `403 forbidden`, `404 not_found`,
 `503 identity_unavailable`, `503 portal_store_unavailable`. JSON bodies are at
 most 64 KiB and must be `application/json`.
+
+Recent keys are opaque; the server neither resolves them nor checks the
+provider's app permissions. Storage orders by `opened_at` descending, then key
+ascending for equal timestamps. Recent responses set `Cache-Control: no-store`
+and bypass the home page cache, so a GET after a completed POST sees the write.
+Migration `002_recent.sql` adds `portal_recent` without changing announcement
+data, using the existing `portal_schema_migrations` ledger and serialized
+`pgstore` write transactions.
 
 Names come from Directory. `intranet-portal` declares `directory` as an
 automatically installed dependency (`PORTAL_DIRECTORY_URL`), and the server
@@ -127,8 +166,9 @@ cmd/server/
   internal/home/                 unchanged
   internal/announcements/
     domain.go                    types, validation, State(now), CanPost, excerpt; pure, table-tested
-    store.go + migrations/*.sql  pgstore.Open(…, "portal_schema_migrations"); tables portal_announcement, portal_announcement_read
-    api.go                       handlers, Unavailable()
+    store.go + migrations/*.sql  pgstore.Open(…, "portal_schema_migrations"); announcement and read-mark tables
+    api.go                       handlers, Unavailable(), shared JSON decoding
+    recent.go                    per-subject recent API and portal_recent storage
 ```
 
 Environment: `PORTAL_DATABASE_URL`, falling back to `DATABASE_URL`. A missing

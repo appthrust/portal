@@ -54,8 +54,13 @@ export function usePathname(): string {
   )
 }
 
+/** Query changes and browser back/forward share the same subscription as routes. */
+export function useLocationSearch(): string {
+  return useSyncExternalStore(subscribe, () => window.location.search, () => '')
+}
+
 export function navigate(to: string, { replace = false }: { replace?: boolean } = {}) {
-  if (to === window.location.pathname) return
+  if (to === window.location.pathname + window.location.search) return
   if (replace) window.history.replaceState(null, '', to)
   else window.history.pushState(null, '', to)
   window.scrollTo(0, 0)

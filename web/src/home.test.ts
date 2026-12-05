@@ -1,25 +1,10 @@
-import { describe, expect, jest, test } from 'bun:test'
+import { describe, expect, test } from 'bun:test'
 import { mockHome, mockHomeBody } from './dev/mock-portal'
 import {
-  HomeError,
-  SEARCH_DEBOUNCE_MS,
-  createDebouncer,
-  fetchHome,
-  groupInstalledApps,
-  homePath,
-  homeQueryKey,
-  homeRetryLimit,
-  homeStateOf,
-  installedAppText,
-  isNavigable,
-  matchesInstalledApp,
-  parseHome,
-  shouldRetryHome,
-  tileApps,
-  type AppGroupId,
-  type HomeFetch,
-  type HomeState,
-  type InstalledApp,
+  HomeError, appFilters, buildAndManage, fetchHome, homePath, homeQueryKey,
+  homeRetryLimit, homeStateOf, homeTiles, installedAppText, isNavigable,
+  matchesFilter, parseHome, recentTiles, searchTiles, shouldRetryHome,
+  type AppEntry, type HomeFetch, type HomeResponse, type HomeState, type InstalledApp,
 } from './home'
 
 async function stateFor(fetchImpl: HomeFetch, q = ''): Promise<HomeState> {
@@ -120,6 +105,8 @@ describe('home state', () => {
 })
 
 const installed = (definitionId: string, overrides: Partial<InstalledApp> = {}): InstalledApp => ({
+  installationId: `install-${definitionId}`,
+  category: 'collaborate',
   definitionId,
   name: 'Directory',
   description: 'People, groups and profiles of this organisation.',
@@ -166,11 +153,6 @@ describe('installed app locales', () => {
     expect(installedAppText(installed('memo', { name: 'Memo', description: 'Notes.' }), 'ja')).toEqual({ title: 'Memo', tagline: 'Notes.' })
   })
 
-  test('tiles leave out the current app (the portal) and keep server order', () => {
-    const apps = [installed('b'), installed('portal', { current: true }), installed('a')]
-    expect(tileApps(apps).map((app) => app.definitionId)).toEqual(['b', 'a'])
-  })
-
   test('only an app being removed cannot be opened', () => {
     const phases: InstalledApp['phase'][] = ['Pending', 'Installing', 'Ready', 'Upgrading', 'Degraded']
     for (const phase of phases) expect(isNavigable(installed('x', { phase }))).toBe(true)
@@ -191,29 +173,13 @@ describe('installed app locales', () => {
     }
   })
 
-  test('search matches the shown title or tagline, or the catalog name, case-insensitively', () => {
+  test('search matches the shown title, tagline and catalog name but not untranslated description', () => {
     const app = installed('directory', { locales: { ja: { title: 'ディレクトリ', tagline: '社員名簿とグループ' } } })
-    expect(matchesInstalledApp(app, '  ', 'ja')).toBe(true)
-    expect(matchesInstalledApp(app, 'ディレクトリ', 'ja')).toBe(true)
-    expect(matchesInstalledApp(app, '名簿', 'ja')).toBe(true)
-    expect(matchesInstalledApp(app, 'DIRECTORY', 'ja')).toBe(true)
-    // The English description is not what a Japanese viewer sees, so it does not match.
-    expect(matchesInstalledApp(app, 'profiles', 'ja')).toBe(false)
-    expect(matchesInstalledApp(app, 'profiles', 'en')).toBe(true)
-  })
-
-  test('the mock home serves apps with and without locales', () => {
-    const apps = parseHome(mockHomeBody()).installedApps
-    expect(apps.find((app) => app.definitionId === 'directory')?.locales?.ja?.title).toBe('ディレクトリ')
-    expect(apps.find((app) => app.definitionId === 'knowledge')?.locales).toEqual({ ja: { tagline: expect.any(String) } })
-    expect(apps.find((app) => app.definitionId === 'memo')).not.toHaveProperty('locales')
-    expect(apps.find((app) => app.definitionId === 'llm')?.phase).toBe('Pending')
-  })
-
-  test('the mock home seeds every purpose group and one app without a category', () => {
-    const apps = tileApps(parseHome(mockHomeBody()).installedApps)
-    expect(groupInstalledApps(apps).map((group) => group.id)).toEqual(['everyday', 'ai', 'manage'])
-    expect(apps.filter((app) => app.category === undefined).map((app) => app.definitionId)).toEqual(['vision'])
+    const home: HomeResponse = { ...mockHome(), installedApps: [app], sections: [] }
+    const tiles = homeTiles(home, 'ja')
+    for (const term of ['  ', 'ディレクトリ', '名簿', 'DIRECTORY']) expect(searchTiles(tiles, term, 'ja').map((tile) => tile.key)).toEqual(['installation:install-directory'])
+    expect(searchTiles(tiles, 'profiles', 'ja')).toEqual([])
+    expect(searchTiles(homeTiles(home, 'en'), 'profiles', 'en').map((tile) => tile.key)).toEqual(['installation:install-directory'])
   })
 })
 
@@ -225,77 +191,61 @@ describe('app groups', () => {
     }
   })
 
-  const ids = (apps: InstalledApp[]) => groupInstalledApps(apps).map((group) => [group.id, group.apps.map((app) => app.definitionId)])
-
-  test('each category lands in its group; any other category or none is build and manage', () => {
-    const cases: Array<[string | undefined, AppGroupId]> = [
-      ['collaborate', 'everyday'],
-      ['assist', 'ai'],
-      ['build', 'manage'],
-      ['develop', 'manage'],
-      ['observe', 'manage'],
-      ['toString', 'manage'],
-      [undefined, 'manage'],
-    ]
-    for (const [category, group] of cases) {
-      expect(groupInstalledApps([installed('x', { category })])[0].id, String(category)).toBe(group)
-    }
-  })
-
-  test('groups come in page order with server order inside; empty groups are left out', () => {
-    const apps = [
-      installed('tool-builder', { category: 'develop' }),
-      installed('directory', { category: 'collaborate' }),
-      installed('vision'),
-      installed('memo', { category: 'collaborate' }),
-      installed('llm', { category: 'assist' }),
-    ]
-    expect(ids(apps)).toEqual([
-      ['everyday', ['directory', 'memo']],
-      ['ai', ['llm']],
-      ['manage', ['tool-builder', 'vision']],
-    ])
-    expect(ids(apps.filter((app) => app.category !== 'assist')).map(([id]) => id)).toEqual(['everyday', 'manage'])
-  })
-
-  test('one group with apps is one group; no apps is no group', () => {
-    expect(ids([installed('llm', { category: 'assist' }), installed('knowledge', { category: 'assist' })])).toEqual([['ai', ['llm', 'knowledge']]])
-    expect(ids([])).toEqual([])
-  })
 })
 
-describe('search debounce', () => {
-  test('only the last value is applied, once typing pauses for 300 ms', () => {
-    jest.useFakeTimers()
-    try {
-      const applied: string[] = []
-      const debouncer = createDebouncer((value: string) => applied.push(value))
-      expect(SEARCH_DEBOUNCE_MS).toBe(300)
-      debouncer.push('d')
-      jest.advanceTimersByTime(200)
-      debouncer.push('de')
-      jest.advanceTimersByTime(200)
-      debouncer.push('deal')
-      jest.advanceTimersByTime(SEARCH_DEBOUNCE_MS - 1)
-      expect(applied).toEqual([])
-      jest.advanceTimersByTime(1)
-      expect(applied).toEqual(['deal'])
-    } finally {
-      jest.useRealTimers()
-    }
+describe('unified home model', () => {
+  const entry = (id: string, name: string, relation: AppEntry['relation'], rest: Partial<AppEntry> = {}): AppEntry => ({
+    id, name, relation, description: 'Description', icon: 'database', state: 'ready', url: `https://${id}.example.test`, tags: [],
+    sourceDefinitionId: 'builder-console', ...rest,
+  })
+  const home: HomeResponse = {
+    project: { id: 'pj-test', name: 'Company' },
+    installedApps: [
+      installed('portal', { current: true }),
+      installed('builder-console', { category: 'build' }),
+      installed('tool-builder', { category: 'develop' }),
+      installed('directory', { name: 'Directory' }),
+      installed('knowledge', { name: 'Knowledge', category: 'assist' }),
+    ],
+    sections: [{ relation: 'project', group: null, entries: [
+      entry('z', 'Zulu', 'owner'),
+      entry('company', 'Alpha', 'project'),
+      entry('group', 'Group', 'group', { group: { id: 'sales', name: 'Sales', path: 'Company/Sales' } }),
+      entry('a', 'Alpha', 'owner', { tags: ['Receipts'] }),
+    ] }],
+    sources: [],
+  }
+
+  test('one grid orders by supplied relation then localized name and excludes build/manage apps', () => {
+    expect(homeTiles(home, 'en').map((tile) => tile.key)).toEqual([
+      'builder-console:a', 'builder-console:z', 'builder-console:group', 'builder-console:company',
+      'installation:install-directory', 'installation:install-knowledge',
+    ])
   })
 
-  test('cancel drops a pending value', () => {
-    jest.useFakeTimers()
-    try {
-      const applied: string[] = []
-      const debouncer = createDebouncer((value: string) => applied.push(value))
-      debouncer.push('deal')
-      debouncer.cancel()
-      jest.advanceTimersByTime(SEARCH_DEBOUNCE_MS * 2)
-      expect(applied).toEqual([])
-    } finally {
-      jest.useRealTimers()
-    }
+  test('chips exist only with matches and group filters do not leak another relation', () => {
+    const tiles = homeTiles(home, 'en')
+    const filters = appFilters(tiles)
+    expect(filters.map((filter) => filter.id)).toEqual(['all', 'mine', 'group:sales', 'company', 'ai'])
+    expect(tiles.filter((tile) => matchesFilter(tile, filters[2])).map((tile) => tile.key)).toEqual(['builder-console:group'])
+    expect(appFilters(searchTiles(tiles, 'receipts', 'en')).map((filter) => filter.id)).toEqual(['all', 'mine'])
+    expect(appFilters([])).toEqual([])
+  })
+
+  test('recents use installation identity, drop removed or unopenable entries and keep newest four', () => {
+    const tiles = homeTiles(home, 'en')
+    expect(recentTiles(tiles, ['gone:a', 'installation:directory', 'installation:install-knowledge', 'builder-console:a', 'builder-console:z', 'builder-console:group', 'builder-console:company']).map((tile) => tile.key))
+      .toEqual(['installation:install-knowledge', 'builder-console:a', 'builder-console:z', 'builder-console:group'])
+    expect(recentTiles([{ ...tiles[0], state: 'preparing', url: undefined }], [tiles[0].key])).toEqual([])
+  })
+
+  test('build needs the Console entry and application.write; management uses actions alone', () => {
+    expect(buildAndManage(home.installedApps, [])).toEqual({ buildUrl: undefined, canManage: false })
+    expect(buildAndManage(home.installedApps, ['project.application.read'])).toEqual({ buildUrl: undefined, canManage: false })
+    expect(buildAndManage(home.installedApps, ['project.application.write'])).toEqual({ buildUrl: 'https://builder-console.pj-x.example.test', canManage: true })
+    expect(buildAndManage([], ['project.application.write'])).toEqual({ buildUrl: undefined, canManage: true })
+    expect(buildAndManage(home.installedApps, ['project.network.write'])).toEqual({ buildUrl: undefined, canManage: true })
+    expect(buildAndManage(home.installedApps, ['project.manage'])).toEqual({ buildUrl: undefined, canManage: true })
+    expect(buildAndManage(home.installedApps, ['project.application.write.extra'])).toEqual({ buildUrl: undefined, canManage: false })
   })
 })

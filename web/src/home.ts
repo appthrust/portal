@@ -1,14 +1,9 @@
-// `GET /api/portal/v1/home?q=` from cmd/server: the Project, its installed
-// apps (the `/launcher` entries plus the catalog's per-language display text;
-// the wire key is `builtinApps`) and the Launch Entries every
-// `launcher.entries/v1` provider made for this viewer, grouped into sections
-// (owner → group → project), plus one state per provider. The edge holds the
-// session cookie; the SPA never handles a token. Like `/launcher`, freshness is
-// bounded by the server-side cache only, so the client keeps nothing stale.
+// The server decides which entries, relations and states a viewer receives.
+// This model only arranges them into a localized, searchable app grid.
 import { LauncherProject } from '@appthrust/app-launcher'
 import type { DashboardLanguage } from '@appthrust/platform-dashboard-i18n'
-import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useCallback } from 'react'
 
 export type EntryState = 'ready' | 'preparing' | 'restricted'
 export type Relation = 'owner' | 'group' | 'project'
@@ -46,6 +41,7 @@ export type InstalledPhase = 'Pending' | 'Installing' | 'Ready' | 'Upgrading' | 
  * and its catalog category id (`collaborate`, `assist`, `build`, …), which may be absent.
  */
 export type InstalledApp = {
+  installationId: string
   definitionId: string
   name: string
   description: string
@@ -172,6 +168,7 @@ function parseInstalledApp(value: unknown): InstalledApp {
   const locales = parseLocales(app.locales)
   const category = typeof app.category === 'string' && app.category.trim() !== '' ? app.category.trim() : undefined
   return {
+    installationId: text(app.installationId),
     definitionId: text(app.definitionId),
     name: text(app.name),
     description: text(app.description),
@@ -215,47 +212,117 @@ export function installedAppText(app: InstalledApp, language: DashboardLanguage)
   return { title: locale?.title ?? app.name, tagline: locale?.tagline ?? app.description }
 }
 
-/** Only an app being removed cannot be opened; every other phase navigates (same rule as `@appthrust/app-launcher`). */
+/** Keep the launcher's openability rule; phases are not authorization. */
 export function isNavigable(app: InstalledApp): boolean {
-  return app.phase !== 'Uninstalling'
+  return app.phase !== 'Uninstalling' && app.url !== ''
 }
 
-/** Tile search: a case-insensitive substring of the shown title or tagline, or of the catalog name. Blank matches all. */
-export function matchesInstalledApp(app: InstalledApp, query: string, language: DashboardLanguage): boolean {
-  const needle = query.trim().toLowerCase()
-  if (needle === '') return true
-  const { title, tagline } = installedAppText(app, language)
-  return [title, tagline, app.name].some((value) => value.toLowerCase().includes(needle))
+export type AppTileModel = {
+  key: string
+  name: string
+  description: string
+  icon: string
+  url?: string
+  state: EntryState
+  relation: Relation
+  group?: GroupRef
+  ai: boolean
+  searchText: string
 }
 
-/** The tiles: every installed app except the page's own (the portal itself), in server order. */
-export function tileApps(apps: readonly InstalledApp[]): InstalledApp[] {
-  return apps.filter((app) => !app.current)
-}
+const USER_CATEGORIES: Readonly<Record<string, true>> = { collaborate: true, assist: true }
+const RELATION_ORDER: Record<Relation, number> = { owner: 0, group: 1, project: 2 }
 
-/** The purpose groups of the アプリ block, in page order (design/README.md, UI item 4). */
-export type AppGroupId = 'everyday' | 'ai' | 'manage'
-/** One purpose group: its apps in server order. */
-export type AppGroup = { id: AppGroupId; apps: InstalledApp[] }
-
-const GROUP_OF_CATEGORY: Readonly<Record<string, AppGroupId>> = { collaborate: 'everyday', assist: 'ai' }
-
-/**
- * Sorts apps into the purpose groups by catalog category: `collaborate` → everyday work,
- * `assist` → AI, any other category or none → build and manage. Groups keep
- * page order and server order within; a group with no app is left out.
- */
-export function groupInstalledApps(apps: readonly InstalledApp[]): AppGroup[] {
-  const groups: AppGroup[] = [
-    { id: 'everyday', apps: [] },
-    { id: 'ai', apps: [] },
-    { id: 'manage', apps: [] },
-  ]
-  for (const app of apps) {
-    const id = app.category !== undefined && Object.hasOwn(GROUP_OF_CATEGORY, app.category) ? GROUP_OF_CATEGORY[app.category] : 'manage'
-    groups.find((group) => group.id === id)?.apps.push(app)
+/** Build/manage installations leave the grid; provider entries keep their supplied relations. */
+export function homeTiles(home: HomeResponse, language: DashboardLanguage): AppTileModel[] {
+  const tiles: AppTileModel[] = []
+  for (const app of home.installedApps) {
+    if (app.current || !app.category || !Object.hasOwn(USER_CATEGORIES, app.category)) continue
+    const { title, tagline } = installedAppText(app, language)
+    tiles.push({
+      key: `installation:${app.installationId}`,
+      name: title,
+      description: tagline,
+      icon: app.icon,
+      url: isNavigable(app) ? app.url : undefined,
+      state: isNavigable(app) ? 'ready' : 'preparing',
+      relation: 'project',
+      ai: app.category === 'assist',
+      searchText: `${title}\n${tagline}\n${app.name}`.toLocaleLowerCase(language),
+    })
   }
-  return groups.filter((group) => group.apps.length > 0)
+  for (const section of home.sections) {
+    for (const entry of section.entries) {
+      tiles.push({
+        key: `${entry.sourceDefinitionId}:${entry.id}`,
+        name: entry.name,
+        description: entry.description,
+        icon: entry.icon,
+        url: entry.state === 'ready' ? entry.url : entry.state === 'restricted' ? entry.detailUrl : undefined,
+        state: entry.state,
+        relation: entry.relation,
+        group: entry.group ?? section.group ?? undefined,
+        ai: entry.tags.some((tag) => tag.toLowerCase() === 'ai'),
+        searchText: `${entry.name}\n${entry.description}\n${entry.tags.join('\n')}`.toLocaleLowerCase(language),
+      })
+    }
+  }
+  return tiles.sort((a, b) => RELATION_ORDER[a.relation] - RELATION_ORDER[b.relation] || a.name.localeCompare(b.name, language))
+}
+
+export type AppFilter = { id: string; kind: 'all' | 'mine' | 'group' | 'company' | 'ai'; group?: GroupRef }
+
+export function matchesFilter(app: AppTileModel, filter: AppFilter): boolean {
+  switch (filter.kind) {
+    case 'all': return true
+    case 'mine': return app.relation === 'owner'
+    case 'group': return app.relation === 'group' && app.group?.id === filter.group?.id
+    case 'company': return app.relation === 'project'
+    case 'ai': return app.ai
+  }
+}
+
+/** Only chips with matching entries exist, including during a search. */
+export function appFilters(apps: readonly AppTileModel[]): AppFilter[] {
+  if (apps.length === 0) return []
+  const filters: AppFilter[] = [{ id: 'all', kind: 'all' }]
+  if (apps.some((app) => app.relation === 'owner')) filters.push({ id: 'mine', kind: 'mine' })
+  const groups = new Map<string, AppFilter>()
+  for (const app of apps) {
+    if (app.relation !== 'group') continue
+    const id = app.group ? `group:${app.group.id}` : 'group'
+    if (!groups.has(id)) groups.set(id, { id, kind: 'group', group: app.group })
+  }
+  filters.push(...groups.values())
+  if (apps.some((app) => app.relation === 'project')) filters.push({ id: 'company', kind: 'company' })
+  if (apps.some((app) => app.ai)) filters.push({ id: 'ai', kind: 'ai' })
+  return filters
+}
+
+export function searchTiles(apps: AppTileModel[], search: string, language: DashboardLanguage): AppTileModel[] {
+  const needle = search.trim().toLocaleLowerCase(language)
+  return needle ? apps.filter((app) => app.searchText.includes(needle)) : apps
+}
+
+export function recentTiles(apps: readonly AppTileModel[], keys: readonly string[]): AppTileModel[] {
+  const byKey = new Map(apps.map((app) => [app.key, app]))
+  const recent: AppTileModel[] = []
+  for (const key of keys) {
+    const app = byKey.get(key)
+    if (!app || app.state !== 'ready' || !app.url) continue
+    recent.push(app)
+    byKey.delete(key)
+    if (recent.length === 4) break
+  }
+  return recent
+}
+
+export function buildAndManage(apps: readonly InstalledApp[], actions: readonly string[]): { buildUrl?: string; canManage: boolean } {
+  const builder = apps.find((app) => app.definitionId === 'builder-console')
+  return {
+    buildUrl: builder && actions.includes('project.application.write') ? builder.url : undefined,
+    canManage: actions.some((action) => action === 'project.manage' || action.endsWith('.write')),
+  }
 }
 
 /** One cache entry per search; the key carries `q` exactly as sent (trimmed, blank = no search). */
@@ -310,49 +377,20 @@ export function homeStateOf(data: HomeResponse | undefined, error: unknown): Hom
   return { status: 'loading' }
 }
 
-/**
- * The home for search `q`. While a new search is in flight the previous answer
- * stays on screen (`stale: true`) instead of flashing a loading line.
- */
-export function useHome(q: string): { state: HomeState; stale: boolean; refetch: () => void } {
+/** Search is local so names, descriptions and tags all filter immediately. */
+export function useHome(): { state: HomeState; refetch: () => void } {
   const queryClient = useQueryClient()
   const query = useQuery({
-    queryKey: homeQueryKey(q),
-    queryFn: ({ signal }) => fetchHome((input, init) => fetch(input, init), q, signal),
+    queryKey: homeQueryKey(''),
+    queryFn: ({ signal }) => fetchHome((input, init) => fetch(input, init), '', signal),
     staleTime: 0,
     refetchOnMount: true,
     refetchOnWindowFocus: true,
-    placeholderData: keepPreviousData,
     retry: shouldRetryHome,
     retryDelay: homeRetryDelayMs,
   })
   const refetch = useCallback(() => {
-    void queryClient.refetchQueries({ queryKey: homeQueryKey(q), exact: true })
-  }, [queryClient, q])
-  return { state: homeStateOf(query.data, query.error), stale: query.isPlaceholderData, refetch }
-}
-
-/** How long the search box waits for typing to pause before re-querying the home. */
-export const SEARCH_DEBOUNCE_MS = 300
-
-/** Calls `apply` with the last pushed value once `delayMs` passes without another push. */
-export function createDebouncer<T>(apply: (value: T) => void, delayMs = SEARCH_DEBOUNCE_MS): { push: (value: T) => void; cancel: () => void } {
-  let cancelPending = () => {}
-  return {
-    push(value) {
-      cancelPending()
-      const timer = setTimeout(() => apply(value), delayMs)
-      cancelPending = () => clearTimeout(timer)
-    },
-    cancel: () => cancelPending(),
-  }
-}
-
-/** `value` once it has stopped changing for `delayMs`. */
-export function useDebouncedValue<T>(value: T, delayMs = SEARCH_DEBOUNCE_MS): T {
-  const [settled, setSettled] = useState(value)
-  const debouncer = useMemo(() => createDebouncer(setSettled, delayMs), [delayMs])
-  useEffect(() => debouncer.push(value), [debouncer, value])
-  useEffect(() => debouncer.cancel, [debouncer])
-  return settled
+    void queryClient.refetchQueries({ queryKey: homeQueryKey(''), exact: true })
+  }, [queryClient])
+  return { state: homeStateOf(query.data, query.error), refetch }
 }

@@ -1,5 +1,5 @@
 // Announcements (お知らせ) on the page: the home block (pinned and important
-// first, five rows), the list of every announcement (`/announcements`; posters
+// first, three rows on desktop and one on mobile), the full list (posters
 // see scheduled and ended ones too, each labelled with its state) and one
 // announcement (`/announcements/<id>`), which marks itself read on open.
 import { CheckCheck, ChevronRight, PenLine, Pencil, Pin, Trash2 } from 'lucide-react'
@@ -32,7 +32,6 @@ import {
   FailureNotice,
   NOTICE,
   PANEL,
-  SectionHeading,
   useDocumentTitle,
 } from './ui'
 
@@ -97,19 +96,19 @@ function AnnouncementRow({ item, detailed, showState, now }: { item: Announcemen
         to={paths.announcement(item.id)}
         data-portal-announcement={item.id}
         data-portal-unread={item.read ? undefined : ''}
-        className="group flex items-start gap-3 px-4 py-3 hover:bg-stone-50 focus-visible:-outline-offset-2"
+        className={`group flex hover:bg-stone-50 focus-visible:-outline-offset-2 ${detailed ? 'items-start gap-3 px-4 py-3' : 'items-center gap-2 px-3 py-2'}`}
       >
-        <span aria-hidden className={`mt-2 size-2 shrink-0 rounded-full ${item.read ? 'bg-transparent' : 'bg-blue-600'}`} />
-        <span className={`flex min-w-0 flex-1 flex-col gap-1 ${detailed ? '' : 'sm:flex-row sm:items-center sm:gap-3'}`}>
-          <span className="flex flex-wrap items-center gap-2">
+        <span aria-hidden className={`${detailed ? 'mt-2' : ''} size-2 shrink-0 rounded-full ${item.read ? 'bg-transparent' : 'bg-blue-600'}`} />
+        <span className={`flex min-w-0 flex-1 ${detailed ? 'flex-col gap-1' : 'flex-row items-center gap-2'}`}>
+          <span className={`flex flex-wrap items-center gap-2 ${detailed ? '' : 'shrink-0'}`}>
             <CategoryChip category={item.category} t={t} />
             {item.pinned ? <PinnedMark t={t} /> : null}
             {showState ? <StateLabel state={item.state} t={t} /> : null}
           </span>
           <span
-            className={`min-w-0 text-[15px] leading-6 group-hover:underline group-hover:underline-offset-4 ${
+            className={`min-w-0 leading-6 group-hover:underline group-hover:underline-offset-4 ${
               item.read ? 'text-stone-700' : 'font-semibold text-stone-900'
-            } ${detailed ? '' : 'line-clamp-2 sm:line-clamp-none sm:truncate'}`}
+            } ${detailed ? 'text-[15px]' : 'block truncate text-sm'}`}
           >
             {item.read ? null : <span className="sr-only">{t('portal.news.unreadMark')}: </span>}
             {item.title}
@@ -117,7 +116,7 @@ function AnnouncementRow({ item, detailed, showState, now }: { item: Announcemen
           {detailed && item.excerpt ? <span className="line-clamp-2 text-sm leading-6 text-stone-500">{item.excerpt}</span> : null}
           {detailed ? <span className="text-xs text-stone-500">{t('portal.news.by', { name: item.author.name })}</span> : null}
         </span>
-        <time dateTime={item.publishedAt} className="shrink-0 pt-0.5 text-xs leading-5 text-stone-500 tabular-nums">
+        <time dateTime={item.publishedAt} className={`shrink-0 pt-0.5 text-xs leading-5 text-stone-500 tabular-nums ${detailed ? '' : 'hidden sm:block'}`}>
           {formatShortDate(language, item.publishedAt, now)}
         </time>
       </Link>
@@ -130,7 +129,7 @@ function FailureBody({ failure, t, onRetry }: { failure: ApiFailure; t: Translat
   if (failure.kind === 'storeUnavailable') {
     return (
       <p data-portal-news-store-unavailable="" className="text-sm text-stone-500">
-        {t('portal.news.storeUnavailable')}
+        {t('portal.news.unavailable')}
       </p>
     )
   }
@@ -144,13 +143,15 @@ function FailureBody({ failure, t, onRetry }: { failure: ApiFailure; t: Translat
   return <FailureNotice message={t('portal.news.unavailable')} retryLabel={t('portal.retry')} onRetry={onRetry} />
 }
 
-function MarkAllReadButton({ t }: { t: Translate }) {
+function MarkAllReadButton({ t, compact = false }: { t: Translate; compact?: boolean }) {
   const markAll = useMarkAllRead()
   return (
     <>
-      <button type="button" className={BUTTON_GHOST} disabled={markAll.isPending} onClick={() => markAll.mutate()}>
+      <button type="button" aria-label={t('portal.news.markAllRead')} title={t('portal.news.markAllRead')}
+        className={compact ? 'inline-flex size-8 shrink-0 items-center justify-center rounded-md text-stone-600 hover:bg-stone-100 disabled:opacity-60 [&_svg]:size-4' : BUTTON_GHOST}
+        disabled={markAll.isPending} onClick={() => markAll.mutate()}>
         <CheckCheck aria-hidden />
-        {t('portal.news.markAllRead')}
+        <span className={compact ? 'sr-only' : undefined}>{t('portal.news.markAllRead')}</span>
       </button>
       {markAll.isError ? (
         <p role="alert" className="w-full text-right text-xs text-red-700">
@@ -170,7 +171,7 @@ function WriteLink({ t }: { t: Translate }) {
   )
 }
 
-/** Home: the newest announcements, pinned and important first, five rows, then a link to all of them. */
+/** Home keeps the announcement order but collapses to one row on mobile. */
 export function AnnouncementsBlock({ canPost, now }: { canPost: boolean; now: Date }) {
   const { t } = useText()
   const headingId = useId()
@@ -180,49 +181,31 @@ export function AnnouncementsBlock({ canPost, now }: { canPost: boolean; now: Da
   const unread = page?.unreadCount ?? 0
   const rows = page ? homeOrder(page.items).slice(0, HOME_ROWS) : []
   return (
-    <section aria-labelledby={headingId} data-portal-news="" className="mt-8">
-      <SectionHeading
-        id={headingId}
-        title={t('portal.news.title')}
-        meta={unread > 0 ? <UnreadCount count={unread} t={t} /> : null}
-        actions={
-          page ? (
-            <>
-              {unread > 0 ? <MarkAllReadButton t={t} /> : null}
-              {canPost ? <WriteLink t={t} /> : null}
-            </>
-          ) : null
-        }
-      />
+    <section aria-labelledby={headingId} data-portal-news="" className="portal-home-news">
+      <div className="mb-1 flex flex-wrap items-center gap-x-2">
+        <h2 id={headingId} className="text-base font-semibold text-stone-900">{t('portal.news.title')}</h2>
+        {unread > 0 ? <UnreadCount count={unread} t={t} /> : null}
+        {unread > 0 ? <MarkAllReadButton t={t} compact /> : null}
+        <div className="ml-auto flex flex-wrap items-center gap-2 text-xs text-blue-700">
+          {canPost && page ? <Link to={paths.newAnnouncement} data-portal-write="" className="inline-flex min-h-9 items-center hover:underline">{t('portal.news.write')}</Link> : null}
+          <Link to={paths.announcements} data-portal-view-all="" className="inline-flex min-h-9 items-center hover:underline">
+            {t('portal.news.viewAll')}<ChevronRight aria-hidden className="size-3.5" />
+          </Link>
+        </div>
+      </div>
       {failure ? <FailureBody failure={failure} t={t} onRetry={() => void query.refetch()} /> : null}
-      {!failure && !page ? (
-        <p role="status" className="text-sm text-stone-500">
-          {t('portal.news.loading')}
-        </p>
-      ) : null}
+      {!failure && !page ? <div role="status" aria-label={t('portal.news.loading')} className="h-11 animate-pulse rounded-lg bg-stone-200 sm:h-32" /> : null}
       {page ? (
         <div className={PANEL}>
           {rows.length === 0 ? (
-            <p data-portal-news-empty="" className="px-4 py-6 text-sm text-stone-500">
+            <p data-portal-news-empty="" className="px-3 py-2 text-sm text-stone-500">
               {canPost ? t('portal.news.emptyPoster') : t('portal.news.empty')}
             </p>
           ) : (
             <ul className="divide-y divide-stone-100">
-              {rows.map((item) => (
-                <AnnouncementRow key={item.id} item={item} detailed={false} showState={false} now={now} />
-              ))}
+              {rows.map((item) => <AnnouncementRow key={item.id} item={item} detailed={false} showState={false} now={now} />)}
             </ul>
           )}
-          {rows.length > 0 || canPost ? (
-            <Link
-              to={paths.announcements}
-              data-portal-view-all=""
-              className="flex min-h-11 items-center justify-end gap-1 border-t border-stone-100 px-4 text-sm font-medium text-blue-700 hover:bg-stone-50 hover:text-blue-800 focus-visible:-outline-offset-2"
-            >
-              {t('portal.news.viewAll')}
-              <ChevronRight aria-hidden className="size-4" />
-            </Link>
-          ) : null}
         </div>
       ) : null}
     </section>
@@ -235,7 +218,7 @@ export function AnnouncementsBlock({ canPost, now }: { canPost: boolean; now: Da
  */
 export function AnnouncementsPage({ canPost, now }: { canPost: boolean | undefined; now: Date }) {
   const { t } = useText()
-  useDocumentTitle(t('portal.news.title'), t('portal.title'))
+  useDocumentTitle(t('portal.news.title'), t('portal.apps.title'))
   const poster = canPost === true
   const query = useAnnouncementPages(poster ? 'all' : 'published', canPost !== undefined)
   const failure = query.error && !query.data ? failureOf(query.error) : undefined
@@ -300,7 +283,7 @@ export function AnnouncementDetail({ id, canPost }: { id: string; canPost: boole
   const { mutate: markAsRead } = useMarkRead()
   const marked = useRef<string | null>(null)
   const item = query.data
-  useDocumentTitle(item?.title ?? '', t('portal.news.title'), t('portal.title'))
+  useDocumentTitle(item?.title ?? '', t('portal.news.title'), t('portal.apps.title'))
   useEffect(() => {
     if (!item || item.read || marked.current === item.id) return
     marked.current = item.id
